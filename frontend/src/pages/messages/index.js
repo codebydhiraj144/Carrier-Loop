@@ -1,13 +1,12 @@
 import React, { useEffect, useState, useRef, useCallback } from "react";
 import { useRouter } from "next/router";
 import Link from "next/link";
-import axios from "axios";
 import { io } from "socket.io-client";
-import { clientServer } from "@/config";
+import { clientServer, BASE_URL } from "@/config";
 import UserLayout from "@/layout/UserLayout";
 import styles from "./message.module.css";
 
-const API_BASE = "http://localhost:9090";
+const API_BASE = String(BASE_URL || "http://localhost:9090").replace(/\/+$/, "");
 const LAST_CHAT_KEY = "careerloop_active_chat_userId";
 
 const formatMessageTime = (dateValue) => {
@@ -24,8 +23,67 @@ const formatMessageTime = (dateValue) => {
 
 const getAvatarSrc = (profilepicture) => {
   if (!profilepicture || profilepicture === "default.jpg") return "";
-  if (profilepicture.startsWith("http")) return profilepicture;
-  return `${API_BASE}/uploads/${profilepicture}`;
+  const raw = String(profilepicture).trim();
+  if (/^https?:\/\//i.test(raw)) return raw;
+  const clean = raw.replace(/\\/g, "/").replace(/^\/+/, "");
+  return clean.startsWith("uploads/")
+    ? `${API_BASE}/${encodeURI(clean)}`
+    : `${API_BASE}/uploads/${encodeURI(clean)}`;
+};
+
+const normalizeUserEntity = (raw) => {
+  if (!raw || typeof raw !== "object") return null;
+  const id = String(raw._id || raw.id || "").trim();
+  if (!id) return null;
+
+  return {
+    _id: id,
+    name: raw.name || raw.username || "Member",
+    username: raw.username || "",
+    profilepicture: raw.profilepicture || raw.profilePicture || "default.jpg",
+  };
+};
+
+const isAcceptedConnection = (req) =>
+  req?.status_accepted === true ||
+  req?.accepted === true ||
+  String(req?.status || "").toLowerCase() === "accepted";
+
+const buildConversationsFromRequests = (sentRes, incomingRes, currentUserId) => {
+  const sent = sentRes?.data?.connections || sentRes?.data || [];
+  const incoming = incomingRes?.data?.connections || incomingRes?.data || [];
+  const myId = String(currentUserId || "").trim();
+
+  const map = new Map();
+
+  for (const req of [...sent, ...incoming]) {
+    if (!isAcceptedConnection(req)) continue;
+
+    const sender = req?.userId;
+    const receiver = req?.connectionId;
+    const senderId = String(sender?._id || sender?.id || sender || "").trim();
+    const receiverId = String(receiver?._id || receiver?.id || receiver || "").trim();
+
+    const otherRaw =
+      senderId && senderId === myId
+        ? receiver
+        : receiverId && receiverId === myId
+          ? sender
+          : receiver || sender;
+
+    const otherUser = normalizeUserEntity(otherRaw);
+    if (!otherUser || otherUser._id === myId) continue;
+
+    if (!map.has(otherUser._id)) {
+      map.set(otherUser._id, {
+        user: otherUser,
+        lastMessage: null,
+        unreadCount: 0,
+      });
+    }
+  }
+
+  return Array.from(map.values());
 };
 
 const renderAvatar = (person, size = 34) => {
@@ -39,6 +97,10 @@ const renderAvatar = (person, size = 34) => {
       <img
         src={src}
         alt={person?.name || "User avatar"}
+        onError={(e) => {
+          e.currentTarget.onerror = null;
+          e.currentTarget.style.display = "none";
+        }}
         style={{
           width: `${size}px`,
           height: `${size}px`,
@@ -95,7 +157,7 @@ export default function MessagesPage() {
     currentUserIdRef.current = currentUserId;
   }, [currentUserId]);
 
-  const resolveCurrentUser = useCallback(async (token) => {
+  const resolveCurrentUser = useCallback(async () => {
     let resolvedId = "";
 
     try {
@@ -113,9 +175,7 @@ export default function MessagesPage() {
     } catch (_) {}
 
     try {
-      const res = await clientServer.get("/user/get_user_and_profile", {
-        params: { token },
-      });
+      const res = await clientServer.get("/get_user_and_profile");
       const prof = res.data?.profile;
       const apiUid =
         prof?.userId?._id || prof?.userId || res.data?.user?._id || "";
@@ -131,112 +191,164 @@ export default function MessagesPage() {
   }, []);
 
   const loadConversations = useCallback(async () => {
-    const token = localStorage.getItem("token");
-    if (!token) return;
     try {
-      const res = await axios.get(`${API_BASE}/messages/connections`, {
-        params: { token },
-      });
-      setConversations(res.data?.conversations || []);
+      const res = await clientServer.get("/messages/connections");
+      const list = Array.isArray(res.data?.conversations)
+        ? res.data.conversations
+        : [];
+      if (list.length > 0) {
+        setConversations(list);
+        return;
+      }
     } catch (err) {
-      console.error("Failed to load connected chats:", err);
+      if (err.response?.status === 401) {
+        router.replace("/login");
+        return;
+      }
+      if (err.response?.status !== 404) {
+        console.error("Failed to load connected chats:", err);
+      }
     }
-  }, []);
 
-  const loadHistory = useCallback(async (targetUser) => {
-    if (!targetUser?._id) return;
-    const token = localStorage.getItem("token");
-    if (!token) return;
-
-    setErrorMsg("");
     try {
-      const res = await axios.get(`${API_BASE}/messages/${targetUser._id}`, {
-        params: { token },
-      });
-      setMessages(res.data?.messages || []);
-      setConversations((prev) =>
-        prev.map((item) =>
-          String(item.user._id) === String(targetUser._id)
-            ? { ...item, unreadCount: 0 }
-            : item
-        )
+      const uid = currentUserIdRef.current || (await resolveCurrentUser());
+      const [sentRes, incomingRes] = await Promise.all([
+        clientServer.get("/user/getConnectionRequests"),
+        clientServer.get("/user/user_connection_request"),
+      ]);
+
+      const fallbackConversations = buildConversationsFromRequests(
+        sentRes,
+        incomingRes,
+        uid
       );
+      setConversations(fallbackConversations);
     } catch (err) {
-      setMessages([]);
-      setErrorMsg(err.response?.data?.message || "Cannot open chat");
+      if (err.response?.status === 401) {
+        router.replace("/login");
+        return;
+      }
+      console.error("Failed to load connections fallback:", err);
     }
-  }, []);
+  }, [router, resolveCurrentUser]);
+
+  const loadHistory = useCallback(
+    async (targetUser) => {
+      if (!targetUser?._id) return;
+
+      setErrorMsg("");
+      try {
+        const res = await clientServer.get(`/messages/${targetUser._id}`);
+        setMessages(res.data?.messages || []);
+        setConversations((prev) =>
+          prev.map((item) =>
+            String(item.user._id) === String(targetUser._id)
+              ? { ...item, unreadCount: 0 }
+              : item
+          )
+        );
+      } catch (err) {
+        if (err.response?.status === 401) {
+          router.replace("/login");
+          return;
+        }
+        // Route missing or no existing conversation doc yet: allow live socket chat
+        if (err.response?.status === 404) {
+          setMessages([]);
+          return;
+        }
+        setMessages([]);
+        setErrorMsg(err.response?.data?.message || "Cannot open chat");
+      }
+    },
+    [router]
+  );
 
   useEffect(() => {
-    const token = localStorage.getItem("token");
-    if (!token) {
-      router.push("/login");
-      return;
+    let active = true;
+
+    async function init() {
+      const uid = await resolveCurrentUser();
+      if (!active) return;
+
+      await loadConversations();
+      if (!active) return;
+
+      const token =
+        typeof window !== "undefined" ? localStorage.getItem("token") : null;
+
+      const socket = io(API_BASE, {
+        transports: ["websocket", "polling"],
+        withCredentials: true,
+        auth: token ? { token } : undefined,
+      });
+      socketRef.current = socket;
+
+      socket.on("connect", () => {
+        socket.emit("register_user", {
+          ...(token ? { token } : {}),
+          ...(uid ? { userId: uid } : {}),
+        });
+      });
+
+      socket.on("online_users", (ids) => {
+        setOnlineUserIds(Array.isArray(ids) ? ids.map(String) : []);
+      });
+
+      socket.on("receive_message", (msg) => {
+        const normalizedMsg = {
+          ...msg,
+          createdAt: msg.createdAt || msg.timestamp || new Date().toISOString(),
+        };
+
+        const currentActive = activeUserRef.current;
+        const isForCurrentChat =
+          currentActive &&
+          (String(normalizedMsg.senderId) === String(currentActive._id) ||
+            String(normalizedMsg.receiverId) === String(currentActive._id));
+
+        if (isForCurrentChat) {
+          setMessages((prev) => {
+            const exists = prev.some(
+              (m) => String(m._id) === String(normalizedMsg._id)
+            );
+            return exists ? prev : [...prev, normalizedMsg];
+          });
+        }
+
+        loadConversations();
+      });
+
+      socket.on("message_deleted", ({ messageId }) => {
+        if (!messageId) return;
+        setMessages((prev) =>
+          prev.filter((m) => String(m._id) !== String(messageId))
+        );
+        loadConversations();
+      });
+
+      socket.on("messages_seen", ({ byUserId }) => {
+        if (!byUserId) return;
+        setMessages((prev) =>
+          prev.map((m) =>
+            String(m.receiverId) === String(byUserId) ? { ...m, seen: true } : m
+          )
+        );
+      });
+
+      socket.on("message_error", (payload) => {
+        setErrorMsg(payload?.message || "Message could not be delivered");
+      });
     }
 
-    resolveCurrentUser(token);
-    loadConversations();
-
-    const socket = io(API_BASE, { transports: ["websocket", "polling"] });
-    socketRef.current = socket;
-
-    socket.on("connect", () => {
-      socket.emit("register_user", { token });
-    });
-
-    socket.on("online_users", (ids) => {
-      setOnlineUserIds(Array.isArray(ids) ? ids.map(String) : []);
-    });
-
-    socket.on("receive_message", (msg) => {
-      const normalizedMsg = {
-        ...msg,
-        createdAt: msg.createdAt || msg.timestamp || new Date().toISOString(),
-      };
-
-      const currentActive = activeUserRef.current;
-      const isForCurrentChat =
-        currentActive &&
-        (String(normalizedMsg.senderId) === String(currentActive._id) ||
-          String(normalizedMsg.receiverId) === String(currentActive._id));
-
-      if (isForCurrentChat) {
-        setMessages((prev) => {
-          const exists = prev.some(
-            (m) => String(m._id) === String(normalizedMsg._id)
-          );
-          return exists ? prev : [...prev, normalizedMsg];
-        });
-      }
-
-      loadConversations();
-    });
-
-    socket.on("message_deleted", ({ messageId }) => {
-      if (!messageId) return;
-      setMessages((prev) =>
-        prev.filter((m) => String(m._id) !== String(messageId))
-      );
-      loadConversations();
-    });
-
-    socket.on("messages_seen", ({ byUserId }) => {
-      if (!byUserId) return;
-      setMessages((prev) =>
-        prev.map((m) =>
-          String(m.receiverId) === String(byUserId) ? { ...m, seen: true } : m
-        )
-      );
-    });
-
-    socket.on("message_error", (payload) => {
-      setErrorMsg(payload?.message || "Message could not be delivered");
-    });
+    init();
 
     return () => {
-      socket.disconnect();
+      active = false;
+      socketRef.current?.disconnect();
+      socketRef.current = null;
     };
-  }, [router, resolveCurrentUser, loadConversations]);
+  }, [resolveCurrentUser, loadConversations]);
 
   useEffect(() => {
     if (!conversations.length) return;
@@ -282,11 +394,13 @@ export default function MessagesPage() {
 
   const handleSend = (e) => {
     e.preventDefault();
-    const token = localStorage.getItem("token");
-    if (!token || !activeUser?._id || !text.trim()) return;
+    if (!activeUser?._id || !text.trim()) return;
+
+    const token =
+      typeof window !== "undefined" ? localStorage.getItem("token") : null;
 
     socketRef.current?.emit("send_message", {
-      token,
+      ...(token ? { token } : {}),
       receiverId: activeUser._id,
       text: text.trim(),
     });
@@ -294,19 +408,25 @@ export default function MessagesPage() {
   };
 
   const handleDeleteMessage = async (messageId) => {
-    const token = localStorage.getItem("token");
-    if (!token || !messageId) return;
+    if (!messageId) return;
 
     try {
-      await axios.delete(`${API_BASE}/messages/${messageId}`, {
-        params: { token },
-      });
+      await clientServer.delete(`/messages/${messageId}`);
       setMessages((prev) =>
         prev.filter((m) => String(m._id) !== String(messageId))
       );
-      socketRef.current?.emit("delete_message", { token, messageId });
+      const token =
+        typeof window !== "undefined" ? localStorage.getItem("token") : null;
+      socketRef.current?.emit("delete_message", {
+        ...(token ? { token } : {}),
+        messageId,
+      });
       loadConversations();
     } catch (err) {
+      if (err.response?.status === 401) {
+        router.replace("/login");
+        return;
+      }
       setErrorMsg(err.response?.data?.message || "Could not delete message");
     }
   };
@@ -317,7 +437,7 @@ export default function MessagesPage() {
 
   const activeUid = currentUserId || currentUserIdRef.current;
   const profileHref = activeUser?.username
-    ? `/profile/${activeUser.username}`
+    ? `/view_profile/${activeUser.username}`
     : "/profile";
 
   return (
@@ -440,7 +560,7 @@ export default function MessagesPage() {
                         @{activeUser.username}
                       </span>
                     </div>
-                    <span style={{ fontSize: "0.74rem", color: "#0a66c2" }}>
+                    <span style={{ fontSize: "0.74rem", color: "#2563eb" }}>
                       View Profile
                     </span>
                   </div>

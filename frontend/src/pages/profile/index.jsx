@@ -1,12 +1,12 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { useRouter } from 'next/router';
 import { useDispatch, useSelector } from 'react-redux';
-import { 
-  getAllposts, 
-  deletePost, 
-  incrementLikes, 
-  getAllComments, 
-  postComment 
+import {
+  getAllposts,
+  deletePost,
+  incrementLikes,
+  getAllComments,
+  postComment,
 } from '@/config/redux/action/postAction';
 import { resetpostId } from '@/config/redux/reducer/postReducer';
 import { getAboutUser } from '@/config/redux/action/authAction';
@@ -15,12 +15,99 @@ import UserLayout from '@/layout/UserLayout';
 import DashboardLayout from '@/layout/DashboardLayout';
 import styles from './index.module.css';
 
+// Fallback SVG and cover images when uploads are missing or default
+const DEFAULT_AVATAR =
+  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='32' fill='%23e2e8f0'/%3E%3Ccircle cx='32' cy='24' r='11' fill='%2394a3b8'/%3E%3Cpath d='M12 55c3.5-10 11.5-15 20-15s16.5 5 20 15' fill='%2394a3b8'/%3E%3C/svg%3E";
+const DEFAULT_BANNER =
+  'https://images.unsplash.com/photo-1579546929518-9e396f3cc809?auto=format&fit=crop&w=1000&q=80';
+
+// Normalizes string filenames, object descriptors, and full URLs into a loadable image URL
+function resolveUploadUrl(raw, fallback) {
+  if (!raw || raw === 'default.jpg' || String(raw).includes('default.jpg')) {
+    return fallback;
+  }
+  const str =
+    typeof raw === 'string'
+      ? raw.trim()
+      : String(raw?.url || raw?.path || raw?.filename || '').trim();
+  if (!str) return fallback;
+  if (/^https?:\/\//i.test(str)) {
+    return str;
+  }
+  const base = String(BASE_URL || 'http://localhost:9090').replace(/\/+$/, '');
+  const clean = str.replace(/\\/g, '/').replace(/^\/+/, '');
+  return clean.startsWith('uploads/')
+    ? `${base}/${encodeURI(clean)}`
+    : `${base}/uploads/${encodeURI(clean)}`;
+}
+
+// Collects and deduplicates post media across all supported backend payload keys
+function extractPostMedia(post) {
+  const candidates = [
+    post?.mediaList,
+    post?.mediaFiles,
+    post?.images,
+    post?.photos,
+    post?.attachments,
+    post?.media,
+  ];
+
+  const collected = [];
+  for (const entry of candidates) {
+    if (!entry) continue;
+    if (Array.isArray(entry)) {
+      for (const item of entry) {
+        if (item) collected.push(item);
+      }
+    } else {
+      collected.push(entry);
+    }
+  }
+
+  const seen = new Set();
+  const unique = [];
+  for (const item of collected) {
+    const key =
+      typeof item === 'string'
+        ? item.trim()
+        : String(item?.filename || item?.url || item?.path || JSON.stringify(item));
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    unique.push(item);
+  }
+  return unique;
+}
+
+// Formats relative timestamps for posts and comments
+function formatPostTime(dateValue) {
+  if (!dateValue) return '';
+  const date = new Date(dateValue);
+  if (Number.isNaN(date.getTime())) return '';
+
+  const diffSec = Math.floor((Date.now() - date.getTime()) / 1000);
+  if (diffSec < 60) return 'Just now';
+
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m`;
+
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h`;
+
+  const diffDays = Math.floor(diffHr / 24);
+  if (diffDays < 7) return `${diffDays}d`;
+
+  return date.toLocaleDateString('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    year: date.getFullYear() !== new Date().getFullYear() ? 'numeric' : undefined,
+  });
+}
+
 export default function ProfilePage() {
   const router = useRouter();
   const dispatch = useDispatch();
   const fileInputRef = useRef(null);
   const bannerInputRef = useRef(null);
- 
 
   const authState = useSelector((state) => state.auth);
   const postsState = useSelector((state) => state.post);
@@ -41,10 +128,18 @@ export default function ProfilePage() {
   const [localAvatarPreview, setLocalAvatarPreview] = useState(null);
   const [localBannerPreview, setLocalBannerPreview] = useState(null);
   const [commentText, setCommentText] = useState('');
+  const [brokenMediaKeys, setBrokenMediaKeys] = useState({});
+  const [lightbox, setLightbox] = useState(null); // { urls: string[], index: number }
 
   // Modals visibility and form states
   const [isEditIntroOpen, setIsEditIntroOpen] = useState(false);
-  const [editFormData, setEditFormData] = useState({ name: '', headline: '', phone: '', location: '', github: '' });
+  const [editFormData, setEditFormData] = useState({
+    name: '',
+    headline: '',
+    phone: '',
+    location: '',
+    github: '',
+  });
 
   const [isAddAboutOpen, setIsAddAboutOpen] = useState(false);
   const [aboutFormText, setAboutFormText] = useState('');
@@ -53,90 +148,147 @@ export default function ProfilePage() {
   const [workForm, setWorkForm] = useState({ company: '', position: '', years: '' });
 
   const [isAddEduOpen, setIsAddEduOpen] = useState(false);
-  const [eduForm, setEduForm] = useState({ school: '', degree: '', year: '', percentage: '' });
+  const [eduForm, setEduForm] = useState({
+    school: '',
+    degree: '',
+    year: '',
+    percentage: '',
+  });
 
   const [isAddProjectOpen, setIsAddProjectOpen] = useState(false);
-  const [projectForm, setProjectForm] = useState({ title: '', techStack: '', description: '', link: '' });
-const [expandedProjects, setExpandedProjects] = useState({});
+  const [projectForm, setProjectForm] = useState({
+    title: '',
+    techStack: '',
+    description: '',
+    link: '',
+  });
+  const [expandedProjects, setExpandedProjects] = useState({});
   const [isAddSkillOpen, setIsAddSkillOpen] = useState(false);
   const [skillInput, setSkillInput] = useState('');
 
   const [isAddCertOpen, setIsAddCertOpen] = useState(false);
   const [certForm, setCertForm] = useState({ title: '', issuer: '', issueDate: '' });
 
-  // Initial user and post fetch
-  useEffect(() => {
-    const token = localStorage.getItem('token');
-    if (!token) {
-      router.push('/login');
-    } else {
-      dispatch(getAboutUser({ token }));
-      dispatch(getAllposts());
+  const handleAuthError = (err) => {
+    if (err?.response?.status === 401) {
+      router.replace('/login');
+      return true;
     }
+    return false;
+  };
+
+  const refreshProfile = async () => {
+    const result = await dispatch(getAboutUser());
+    if (getAboutUser.rejected.match(result)) {
+      const status =
+        result.payload?.status ??
+        result.payload?.statusCode ??
+        result.error?.status;
+      if (status === 401) {
+        router.replace('/login');
+      }
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+
+    async function loadProfile() {
+      dispatch(getAllposts());
+      const result = await dispatch(getAboutUser());
+      if (!active) return;
+
+      if (getAboutUser.rejected.match(result)) {
+        const status =
+          result.payload?.status ??
+          result.payload?.statusCode ??
+          result.error?.status;
+        if (status === 401) {
+          router.replace('/login');
+        }
+      }
+    }
+
+    loadProfile();
+    return () => {
+      active = false;
+    };
   }, [dispatch, router]);
 
-  const profile = authState.user || {};
-  const user = profile.userId || {};
-  const currentLoggedInId = user._id || profile.userId || authState.user?._id;
+  useEffect(() => {
+    if (!lightbox) return;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') setLightbox(null);
+      if (e.key === 'ArrowRight') {
+        setLightbox((prev) =>
+          prev ? { ...prev, index: (prev.index + 1) % prev.urls.length } : null
+        );
+      }
+      if (e.key === 'ArrowLeft') {
+        setLightbox((prev) =>
+          prev
+            ? { ...prev, index: (prev.index - 1 + prev.urls.length) % prev.urls.length }
+            : null
+        );
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [lightbox]);
 
-  // Clean Avatar URL resolver
+  const rawAuth = authState.user || authState.profile || {};
+  const profile =
+    rawAuth?.profile && typeof rawAuth.profile === 'object'
+      ? rawAuth.profile
+      : rawAuth;
+  const user =
+    profile?.userId && typeof profile.userId === 'object'
+      ? profile.userId
+      : rawAuth?.user && typeof rawAuth.user === 'object'
+        ? rawAuth.user
+        : profile?.email || profile?.username
+          ? profile
+          : {};
+
+  const currentLoggedInId = String(
+    user?._id ||
+      user?.id ||
+      (typeof profile?.userId === 'string' ? profile.userId : '') ||
+      rawAuth?.userId ||
+      rawAuth?._id ||
+      ''
+  ).trim();
+
+  const currentUsername = String(user?.username || profile?.username || '')
+    .trim()
+    .toLowerCase();
+
   const getAvatarUrl = () => {
     if (localAvatarPreview) return localAvatarPreview;
-
     const raw =
       user.profilepicture ||
       user.profilePicture ||
       profile.profilepicture ||
       profile.profilePicture;
-
-    if (!raw || raw === 'default.jpg' || raw.includes('default.jpg')) {
-      return 'https://cdn-icons-png.flaticon.com/512/149/149071.png';
-    }
-
-    if (raw.startsWith('http://') || raw.startsWith('https://')) {
-      return raw;
-    }
-
-    const cleanFilename = raw
-      .replace(/\\/g, '/')
-      .replace(/^uploads\//i, '')
-      .replace(/^\/+/, '');
-
-    return `${BASE_URL}/${cleanFilename}`;
+    return resolveUploadUrl(raw, DEFAULT_AVATAR);
   };
 
-  // Clean Banner URL resolver
   const getBannerUrl = () => {
     if (localBannerPreview) return localBannerPreview;
-
     const raw =
       user.coverPicture ||
       user.coverpicture ||
       profile.coverPicture ||
       profile.coverpicture;
-
-    if (!raw || raw === 'default.jpg') {
-      return 'https://images.unsplash.com/photo-1579546929518-9e396f3cc809?auto=format&fit=crop&w=1000&q=80';
-    }
-
-    if (raw.startsWith('http://') || raw.startsWith('https://')) {
-      return raw;
-    }
-
-    const cleanFilename = String(raw)
-      .replace(/\\/g, '/')
-      .replace(/^uploads\//i, '')
-      .replace(/^\/+/, '');
-
-    return `${BASE_URL}/${cleanFilename}`;
+    return resolveUploadUrl(raw, DEFAULT_BANNER);
   };
-  // Safe sync profile data to state
+
   useEffect(() => {
-  if (profile && (user._id || profile._id)) {
-   setName(user.name || profile.name || '');
-    setHeadline(profile.currentPost || user.currentPost || ''); // <--- Top headline only
-    setAboutBio(profile.bio || user.bio || '');
-    setPhone(profile.phone || '');
+    if (profile && (user._id || profile._id)) {
+      setName(user.name || profile.name || '');
+      setHeadline(profile.currentPost || user.currentPost || '');
+      setAboutBio(profile.bio || user.bio || '');
+      setPhone(profile.phone || '');
       setLocation(profile.location || '');
       setGithub(profile.github || '');
       setPastWork(profile.pastWork || []);
@@ -145,97 +297,112 @@ const [expandedProjects, setExpandedProjects] = useState({});
       setProjects(profile.projects || []);
       setCertifications(profile.certifications || []);
     }
-  }, [profile, user._id]);
+  }, [profile?._id, user?._id]);
 
-  // Profile Picture Upload
+  useEffect(() => {
+    return () => {
+      if (localAvatarPreview?.startsWith('blob:')) {
+        URL.revokeObjectURL(localAvatarPreview);
+      }
+      if (localBannerPreview?.startsWith('blob:')) {
+        URL.revokeObjectURL(localBannerPreview);
+      }
+    };
+  }, [localAvatarPreview, localBannerPreview]);
+
+  const saveProfileData = async (overrides = {}) => {
+    await clientServer.post('/update_profile_data', {
+      bio: aboutBio,
+      currentPost: headline,
+      phone,
+      location,
+      github,
+      pastWork,
+      education,
+      skills,
+      projects,
+      certifications,
+      ...overrides,
+    });
+  };
+
   const handleAvatarChange = async (e) => {
-    const file = e.target.files[0];
-    const token = localStorage.getItem('token');
-    if (!file || !token) return;
+    const file = e.target.files?.[0];
+    if (!file) return;
 
-    setLocalAvatarPreview(URL.createObjectURL(file));
+    if (localAvatarPreview?.startsWith('blob:')) {
+      URL.revokeObjectURL(localAvatarPreview);
+    }
+    const previewUrl = URL.createObjectURL(file);
+    setLocalAvatarPreview(previewUrl);
 
     const data = new FormData();
-    data.append('token', token);
     data.append('profile_picture', file);
 
     try {
-      await clientServer.post('/update_profile_picture', data, {
-        headers: { 'Content-Type': 'multipart/form-data' },
-      });
-      dispatch(getAboutUser({ token }));
+      await clientServer.post('/update_profile_picture', data);
+      await refreshProfile();
     } catch (err) {
       setLocalAvatarPreview(null);
-      alert(err.response?.data?.message || 'Failed to update avatar');
-    }
-  };
-
-  // Cover Banner Upload
-  const handleBannerChange = async (e) => {
-    const file = e.target.files?.[0];
-    const token = localStorage.getItem('token');
-    if (!file || !token) return;
-
-    const previewUrl = URL.createObjectURL(file);
-    setLocalBannerPreview(previewUrl);
-
-    const data = new FormData();
-    data.append('token', token);
-    data.append('cover_picture', file);
-
-    try {
-      await clientServer.post('/update_cover_picture', data, {
-        headers: { 'Content-Type': 'multipart/form-data' },
-      });
-      await dispatch(getAboutUser({ token }));
-      setLocalBannerPreview(null);
-    } catch (err) {
-      setLocalBannerPreview(null);
-      alert(err.response?.data?.message || 'Failed to update cover picture');
+      if (!handleAuthError(err)) {
+        alert(err.response?.data?.message || 'Failed to update avatar');
+      }
     } finally {
       e.target.value = '';
     }
   };
 
-  
+  const handleBannerChange = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
 
- // Navigate to frontend print preview page
+    if (localBannerPreview?.startsWith('blob:')) {
+      URL.revokeObjectURL(localBannerPreview);
+    }
+    const previewUrl = URL.createObjectURL(file);
+    setLocalBannerPreview(previewUrl);
+
+    const data = new FormData();
+    data.append('cover_picture', file);
+
+    try {
+      await clientServer.post('/update_cover_picture', data);
+      await refreshProfile();
+      setLocalBannerPreview(null);
+    } catch (err) {
+      setLocalBannerPreview(null);
+      if (!handleAuthError(err)) {
+        alert(err.response?.data?.message || 'Failed to update cover picture');
+      }
+    } finally {
+      e.target.value = '';
+    }
+  };
+
   const handleDownloadResume = () => {
     const profileIdentifier = user.username || currentLoggedInId;
-
     if (!profileIdentifier) {
-      alert("Profile identifier not found");
+      alert('Profile identifier not found');
       return;
     }
-
     router.push(`/resume-preview/${profileIdentifier}`);
   };
-  // Save Edit Intro
+
   const handleSaveIntro = async (e) => {
     e.preventDefault();
-    const token = localStorage.getItem('token');
-    if (!token) return;
-
     try {
       if (editFormData.name !== name) {
         await clientServer.post('/user_update', {
-          token,
           name: editFormData.name,
         });
       }
 
-      await clientServer.post('/update_profile_data', {
-        token,
-        currentPost: editFormData.headline, // Saves to Headline field under name
-        bio: aboutBio,                       // Leaves your separate About section untouched!
+      await saveProfileData({
+        currentPost: editFormData.headline,
+        bio: aboutBio,
         phone: editFormData.phone,
         location: editFormData.location,
         github: editFormData.github,
-        pastWork,
-        education,
-        skills,
-        projects,
-        certifications,
       });
 
       setName(editFormData.name);
@@ -244,321 +411,212 @@ const [expandedProjects, setExpandedProjects] = useState({});
       setLocation(editFormData.location);
       setGithub(editFormData.github);
       setIsEditIntroOpen(false);
-      dispatch(getAboutUser({ token }));
+      await refreshProfile();
     } catch (err) {
-      alert(err.response?.data?.message || 'Error updating profile');
+      if (!handleAuthError(err)) {
+        alert(err.response?.data?.message || 'Error updating profile');
+      }
     }
   };
- // About Handler (Updates ONLY bio)
+
   const handleAddAbout = async (e) => {
     e.preventDefault();
-    const token = localStorage.getItem('token');
-    if (!token) return;
-
     try {
-      await clientServer.post('/update_profile_data', {
-        token,
-        bio: aboutFormText,         // Saves ONLY to the About bio field
-        currentPost: headline,      // Keeps headline safe and untouched
-        phone,
-        location,
-        github,
-        pastWork,
-        education,
-        skills,
-        projects,
-        certifications,
+      await saveProfileData({
+        bio: aboutFormText,
+        currentPost: headline,
       });
       setAboutBio(aboutFormText);
       setIsAddAboutOpen(false);
-      dispatch(getAboutUser({ token }));
+      await refreshProfile();
     } catch (err) {
-      alert('Error updating bio');
+      if (!handleAuthError(err)) {
+        alert('Error updating bio');
+      }
     }
   };
 
-  // Work Experience Handlers
   const handleAddWork = async (e) => {
     e.preventDefault();
-    const token = localStorage.getItem('token');
-    if (!token || !workForm.company || !workForm.position || !workForm.years) return;
+    if (!workForm.company || !workForm.position || !workForm.years) return;
 
     const updated = [...pastWork, workForm];
     try {
-      await clientServer.post('/update_profile_data', {
-        token,
-        bio: aboutBio,             // Preserves separate aboutBio
-        currentPost: headline,     // Preserves separate headline
-        phone,
-        location,
-        github,
-        pastWork: updated,
-        education,
-        skills,
-        projects,
-        certifications,
-      });
+      await saveProfileData({ pastWork: updated });
       setPastWork(updated);
       setWorkForm({ company: '', position: '', years: '' });
       setIsAddWorkOpen(false);
-      dispatch(getAboutUser({ token }));
+      await refreshProfile();
     } catch (err) {
-      alert('Error adding experience');
+      if (!handleAuthError(err)) {
+        alert('Error adding experience');
+      }
     }
   };
 
   const handleDeleteWork = async (index) => {
-    const token = localStorage.getItem('token');
-    if (!token) return;
     const updated = pastWork.filter((_, idx) => idx !== index);
     try {
-      await clientServer.post('/update_profile_data', {
-        token,
-        bio: aboutBio,
-        currentPost: headline,
-        phone,
-        location,
-        github,
-        pastWork: updated,
-        education,
-        skills,
-        projects,
-        certifications,
-      });
+      await saveProfileData({ pastWork: updated });
       setPastWork(updated);
-      dispatch(getAboutUser({ token }));
+      await refreshProfile();
     } catch (err) {
-      alert('Error deleting experience');
+      if (!handleAuthError(err)) {
+        alert('Error deleting experience');
+      }
     }
   };
 
-  // Education Handlers
   const handleAddEducation = async (e) => {
     e.preventDefault();
-    const token = localStorage.getItem('token');
-    if (!token || !eduForm.school || !eduForm.degree) return;
+    if (!eduForm.school || !eduForm.degree) return;
 
     const updated = [...education, eduForm];
     try {
-      await clientServer.post('/update_profile_data', {
-        token,
-        bio: aboutBio,
-        currentPost: headline,
-        phone,
-        location,
-        github,
-        pastWork,
-        education: updated,
-        skills,
-        projects,
-        certifications,
-      });
+      await saveProfileData({ education: updated });
       setEducation(updated);
       setEduForm({ school: '', degree: '', year: '', percentage: '' });
       setIsAddEduOpen(false);
-      dispatch(getAboutUser({ token }));
+      await refreshProfile();
     } catch (err) {
-      alert('Error adding education');
+      if (!handleAuthError(err)) {
+        alert('Error adding education');
+      }
     }
   };
 
   const handleDeleteEducation = async (index) => {
-    const token = localStorage.getItem('token');
-    if (!token) return;
     const updated = education.filter((_, idx) => idx !== index);
     try {
-      await clientServer.post('/update_profile_data', {
-        token,
-        bio: aboutBio,
-        currentPost: headline,
-        phone,
-        location,
-        github,
-        pastWork,
-        education: updated,
-        skills,
-        projects,
-        certifications,
-      });
+      await saveProfileData({ education: updated });
       setEducation(updated);
-      dispatch(getAboutUser({ token }));
+      await refreshProfile();
     } catch (err) {
-      alert('Error deleting education');
+      if (!handleAuthError(err)) {
+        alert('Error deleting education');
+      }
     }
   };
 
-  // Projects Handlers
   const handleAddProject = async (e) => {
     e.preventDefault();
-    const token = localStorage.getItem('token');
-    if (!token || !projectForm.title) return;
+    if (!projectForm.title) return;
 
     const updated = [...projects, projectForm];
     try {
-      await clientServer.post('/update_profile_data', {
-        token,
-        bio: aboutBio,
-        currentPost: headline,
-        phone,
-        location,
-        github,
-        pastWork,
-        education,
-        skills,
-        projects: updated,
-        certifications,
-      });
+      await saveProfileData({ projects: updated });
       setProjects(updated);
       setProjectForm({ title: '', techStack: '', description: '', link: '' });
       setIsAddProjectOpen(false);
-      dispatch(getAboutUser({ token }));
+      await refreshProfile();
     } catch (err) {
-      alert('Error adding project');
+      if (!handleAuthError(err)) {
+        alert('Error adding project');
+      }
     }
   };
 
   const handleDeleteProject = async (index) => {
-    const token = localStorage.getItem('token');
-    if (!token) return;
     const updated = projects.filter((_, idx) => idx !== index);
     try {
-      await clientServer.post('/update_profile_data', {
-        token,
-        bio: aboutBio,
-        currentPost: headline,
-        phone,
-        location,
-        github,
-        pastWork,
-        education,
-        skills,
-        projects: updated,
-        certifications,
-      });
+      await saveProfileData({ projects: updated });
       setProjects(updated);
-      dispatch(getAboutUser({ token }));
+      await refreshProfile();
     } catch (err) {
-      alert('Error deleting project');
+      if (!handleAuthError(err)) {
+        alert('Error deleting project');
+      }
     }
   };
 
-  // Certifications Handlers
   const handleAddCertification = async (e) => {
     e.preventDefault();
-    const token = localStorage.getItem('token');
-    if (!token || !certForm.title) return;
+    if (!certForm.title) return;
 
     const updated = [...certifications, certForm];
     try {
-      await clientServer.post('/update_profile_data', {
-        token,
-        bio: aboutBio,
-        currentPost: headline,
-        phone,
-        location,
-        github,
-        pastWork,
-        education,
-        skills,
-        projects,
-        certifications: updated,
-      });
+      await saveProfileData({ certifications: updated });
       setCertifications(updated);
       setCertForm({ title: '', issuer: '', issueDate: '' });
       setIsAddCertOpen(false);
-      dispatch(getAboutUser({ token }));
+      await refreshProfile();
     } catch (err) {
-      alert('Error adding certification');
+      if (!handleAuthError(err)) {
+        alert('Error adding certification');
+      }
     }
   };
 
   const handleDeleteCertification = async (index) => {
-    const token = localStorage.getItem('token');
-    if (!token) return;
     const updated = certifications.filter((_, idx) => idx !== index);
     try {
-      await clientServer.post('/update_profile_data', {
-        token,
-        bio: aboutBio,
-        currentPost: headline,
-        phone,
-        location,
-        github,
-        pastWork,
-        education,
-        skills,
-        projects,
-        certifications: updated,
-      });
+      await saveProfileData({ certifications: updated });
       setCertifications(updated);
-      dispatch(getAboutUser({ token }));
+      await refreshProfile();
     } catch (err) {
-      alert('Error deleting certification');
+      if (!handleAuthError(err)) {
+        alert('Error deleting certification');
+      }
     }
   };
 
-  // Skills Handlers
   const handleAddSkill = async (e) => {
     e.preventDefault();
-    const token = localStorage.getItem('token');
-    if (!token || !skillInput.trim()) return;
+    if (!skillInput.trim()) return;
 
     const updated = [...skills, skillInput.trim()];
     try {
-      await clientServer.post('/update_profile_data', {
-        token,
-        bio: aboutBio,
-        currentPost: headline,
-        phone,
-        location,
-        github,
-        pastWork,
-        education,
-        skills: updated,
-        projects,
-        certifications,
-      });
+      await saveProfileData({ skills: updated });
       setSkills(updated);
       setSkillInput('');
       setIsAddSkillOpen(false);
-      dispatch(getAboutUser({ token }));
+      await refreshProfile();
     } catch (err) {
-      alert('Error adding skill');
+      if (!handleAuthError(err)) {
+        alert('Error adding skill');
+      }
     }
   };
 
   const handleDeleteSkill = async (skillToRemove) => {
-    const token = localStorage.getItem('token');
-    if (!token) return;
     const updated = skills.filter((s) => s !== skillToRemove);
     try {
-      await clientServer.post('/update_profile_data', {
-        token,
-        bio: aboutBio,
-        currentPost: headline,
-        phone,
-        location,
-        github,
-        pastWork,
-        education,
-        skills: updated,
-        projects,
-        certifications,
-      });
+      await saveProfileData({ skills: updated });
       setSkills(updated);
-      dispatch(getAboutUser({ token }));
+      await refreshProfile();
     } catch (err) {
-      alert('Error removing skill');
+      if (!handleAuthError(err)) {
+        alert('Error removing skill');
+      }
     }
   };
 
-  // Robust User Posts Filter for Personal Profile Page
-  const userPosts = (postsState.posts || []).filter((p) => {
-    const postAuthorId = p.userId?._id || p.userId?.id || (typeof p.userId === 'string' ? p.userId : null) || p.user?._id || p.user;
-    return currentLoggedInId && postAuthorId && String(postAuthorId).trim() === String(currentLoggedInId).trim();
+  const postsArray = Array.isArray(postsState.posts)
+    ? postsState.posts
+    : Array.isArray(postsState.posts?.posts)
+      ? postsState.posts.posts
+      : [];
+
+  const userPosts = postsArray.filter((p) => {
+    const postAuthorId = String(
+      p?.userId?._id ||
+        p?.userId?.id ||
+        (typeof p?.userId === 'string' ? p.userId : '') ||
+        p?.user?._id ||
+        p?.user ||
+        ''
+    ).trim();
+
+    if (currentLoggedInId && postAuthorId) {
+      return postAuthorId === currentLoggedInId;
+    }
+
+    const postUsername = String(p?.userId?.username || '')
+      .trim()
+      .toLowerCase();
+    return Boolean(currentUsername && postUsername === currentUsername);
   });
 
-  // Post Actions
   const handleDeletePost = async (postId) => {
     await dispatch(deletePost({ post_id: postId }));
     dispatch(getAllposts());
@@ -566,10 +624,185 @@ const [expandedProjects, setExpandedProjects] = useState({});
 
   const handleAddComment = async () => {
     if (!commentText.trim() || !postsState.postId) return;
-    await dispatch(postComment({ post_id: postsState.postId, commentBody: commentText }));
+    await dispatch(
+      postComment({ post_id: postsState.postId, commentBody: commentText })
+    );
     setCommentText('');
     dispatch(getAllComments({ post_id: postsState.postId }));
     dispatch(getAllposts());
+  };
+
+  const commentsList = Array.isArray(postsState.comments)
+    ? postsState.comments
+    : [];
+
+  const renderPostMedia = (post) => {
+    const rawMedia = extractPostMedia(post);
+
+    const mediaItems = rawMedia
+      .map((item, idx) => {
+        const key = `${post._id}-${idx}`;
+        const url = resolveUploadUrl(item, '');
+        return { key, url };
+      })
+      .filter((m) => Boolean(m.url));
+
+    if (!mediaItems.length) return null;
+
+    const urls = mediaItems.map((m) => m.url);
+    const markBroken = (key) => {
+      setBrokenMediaKeys((prev) => ({ ...prev, [key]: true }));
+    };
+
+    const renderTileImage = (m, alt, extraStyle = {}) => {
+      const isBroken = Boolean(brokenMediaKeys[m.key]);
+      if (isBroken) {
+        return (
+          <div
+            style={{
+              width: '100%',
+              height: '100%',
+              background: '#1e293b',
+              color: '#cbd5e1',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              fontSize: '0.8rem',
+              ...extraStyle,
+            }}
+          >
+            Image unavailable
+          </div>
+        );
+      }
+      return (
+        <img
+          src={m.url}
+          alt={alt}
+          style={{
+            width: '100%',
+            height: '100%',
+            objectFit: 'cover',
+            display: 'block',
+            ...extraStyle,
+          }}
+          onError={() => markBroken(m.key)}
+        />
+      );
+    };
+
+    if (mediaItems.length === 1) {
+      return (
+        <div className={styles.singleCard__image}>
+          {renderTileImage(mediaItems[0], 'post-media', {
+            cursor: 'pointer',
+            width: 'auto',
+            maxWidth: '100%',
+            maxHeight: '380px',
+            objectFit: 'contain',
+          })}
+        </div>
+      );
+    }
+
+    const totalCount = rawMedia.length;
+    const extraCount = Math.max(0, totalCount - 4);
+
+    if (mediaItems.length === 2) {
+      return (
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: '1fr 1fr',
+            gap: '3px',
+            marginTop: '0.65rem',
+            borderRadius: '10px',
+            overflow: 'hidden',
+            background: '#0f172a',
+          }}
+        >
+          {mediaItems.map((m, idx) => (
+            <div
+              key={m.key}
+              style={{ height: '220px', overflow: 'hidden', cursor: 'pointer' }}
+              onClick={() => setLightbox({ urls, index: idx })}
+            >
+              {renderTileImage(m, `post-media-${idx + 1}`)}
+            </div>
+          ))}
+        </div>
+      );
+    }
+
+    const bottomItems = mediaItems.slice(1, 4);
+    const bottomCols = mediaItems.length === 3 ? '1fr 1fr' : 'repeat(3, 1fr)';
+    const bottomHeight = mediaItems.length === 3 ? '145px' : '135px';
+
+    return (
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '3px',
+          marginTop: '0.65rem',
+          borderRadius: '10px',
+          overflow: 'hidden',
+          background: '#0f172a',
+        }}
+      >
+        <div
+          style={{ height: '240px', overflow: 'hidden', cursor: 'pointer' }}
+          onClick={() => setLightbox({ urls, index: 0 })}
+        >
+          {renderTileImage(mediaItems[0], 'post-media-1')}
+        </div>
+
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: bottomCols,
+            gap: '3px',
+          }}
+        >
+          {bottomItems.map((m, idx) => {
+            const actualIndex = idx + 1;
+            const showPlusOverlay = actualIndex === 3 && extraCount > 0;
+            return (
+              <div
+                key={m.key}
+                style={{
+                  position: 'relative',
+                  height: bottomHeight,
+                  overflow: 'hidden',
+                  cursor: 'pointer',
+                }}
+                onClick={() => setLightbox({ urls, index: actualIndex })}
+              >
+                {renderTileImage(m, `post-media-${actualIndex + 1}`)}
+                {showPlusOverlay && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      inset: 0,
+                      background: 'rgba(15, 23, 42, 0.58)',
+                      color: '#fff',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      fontSize: '1.5rem',
+                      fontWeight: 600,
+                      pointerEvents: 'none',
+                    }}
+                  >
+                    +{extraCount}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
   };
 
   return (
@@ -578,12 +811,21 @@ const [expandedProjects, setExpandedProjects] = useState({});
         <div className={styles.container}>
           {/* Banner & Avatar Section */}
           <div className={styles.bannerContainer} style={{ position: 'relative' }}>
-            <img 
-              src={getBannerUrl()} 
-              alt="Banner" 
-              className={styles.bannerImg} 
+            <img
+              src={getBannerUrl()}
+              alt="Banner"
+              className={styles.bannerImg}
               onClick={() => bannerInputRef.current?.click()}
-              style={{ cursor: 'pointer', width: '100%', height: '200px', objectFit: 'cover' }}
+              onError={(e) => {
+                e.currentTarget.onerror = null;
+                e.currentTarget.src = DEFAULT_BANNER;
+              }}
+              style={{
+                cursor: 'pointer',
+                width: '100%',
+                height: '200px',
+                objectFit: 'cover',
+              }}
               title="Click to change cover photo"
             />
             <input
@@ -593,12 +835,22 @@ const [expandedProjects, setExpandedProjects] = useState({});
               accept="image/*"
               onChange={handleBannerChange}
             />
-            <div 
+            <div
               onClick={() => bannerInputRef.current?.click()}
               style={{
-                position: 'absolute', top: '16px', right: '16px', cursor: 'pointer',
-                background: 'rgba(0, 0, 0, 0.6)', color: '#fff', padding: '6px 12px',
-                borderRadius: '6px', fontSize: '0.85rem', fontWeight: 500, display: 'flex', alignItems: 'center', gap: '5px'
+                position: 'absolute',
+                top: '16px',
+                right: '16px',
+                cursor: 'pointer',
+                background: 'rgba(0, 0, 0, 0.6)',
+                color: '#fff',
+                padding: '6px 12px',
+                borderRadius: '6px',
+                fontSize: '0.85rem',
+                fontWeight: 500,
+                display: 'flex',
+                alignItems: 'center',
+                gap: '5px',
               }}
             >
               ✏️ Change Cover
@@ -625,397 +877,699 @@ const [expandedProjects, setExpandedProjects] = useState({});
                 alt={name || 'Profile'}
                 className={styles.avatarImg}
                 onError={(e) => {
-                  e.target.onerror = null;
-                  e.target.src = 'https://cdn-icons-png.flaticon.com/512/149/149071.png';
+                  e.currentTarget.onerror = null;
+                  e.currentTarget.src = DEFAULT_AVATAR;
                 }}
               />
               <div className={styles.avatarOverlay}>Change</div>
             </div>
           </div>
 
-         {/* Profile Header Details */}
- <div className={styles.profileHeader}>
-   <div className={styles.mainDetails}>
-     <div className={styles.nameRow}>
-       <h2 className={styles.name}>{name || user.name || 'User'}</h2>
-       {/* Removed the username handle span here to mirror LinkedIn style */}
-     </div>
-     
-     {/* Headline Display Block */}
-     {headline && (
-       <p style={{ fontSize: '0.95rem', color: '#4b5563', margin: '4px 0 6px 0', fontWeight: '500' }}>
-         {headline}
-       </p>
-     )}
+          {/* Profile Header Details */}
+          <div className={styles.profileHeader}>
+            <div className={styles.mainDetails}>
+              <div className={styles.nameRow}>
+                <h2 className={styles.name}>{name || user.name || 'User'}</h2>
+              </div>
 
-     <div className={styles.networkStats}>
-       {authState.connections?.length || 0} Connections
-     </div>
-   </div>
-
-   <div className={styles.headerActions}>
-     <button
-       type="button"
-       className={styles.editPencilBtn}
-       onClick={() => {
-         setEditFormData({ 
-           name: name || user.name || '', 
-           headline: headline || '', 
-           phone: phone || '', 
-           location: location || '', 
-           github: github || '' 
-         });
-         setIsEditIntroOpen(true);
-       }}
-       title="Edit Intro"
-     >
-       <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-         <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z" />
-       </svg>
-     </button>
-    
-     <button type="button" className={styles.resumeBtn} onClick={handleDownloadResume}>
-       Download Resume
-     </button>
-   </div>
- </div>
-{/* --- ABOUT SECTION (LinkedIn Style with See More) --- */}
-<div className={styles.sectionBlock}>
-  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-    <h3>About</h3>
-    {aboutBio && (
-      <button 
-        type="button" 
-        onClick={() => { setAboutFormText(aboutBio); setIsAddAboutOpen(true); }}
-        style={{ border: 'none', background: 'transparent', cursor: 'pointer', fontSize: '0.9rem', color: '#0a66c2', fontWeight: '500' }}
-      >
-        ✏️ Edit Bio
-      </button>
-    )}
-  </div>
-
-  <div className={styles.cardRow}>
-    {aboutBio && (() => {
-      const isLongText = aboutBio.length > 220;
-      const displayedText = isExpanded || !isLongText ? aboutBio : aboutBio.slice(0, 220) + '...';
-
-      return (
-        <div className={styles.itemCard} style={{ position: 'relative' }}>
-          <button
-            type="button"
-            className={styles.deleteBtn}
-            onClick={async () => {
-              const token = localStorage.getItem('token');
-              if (!token) return;
-              try {
-                await clientServer.post('/update_profile_data', {
-                  token, currentPost: headline, bio: '', phone, location, github, pastWork, education, skills, projects, certifications,
-                });
-                setAboutBio('');
-                dispatch(getAboutUser({ token }));
-              } catch (err) {
-                alert('Error clearing bio');
-              }
-            }}
-            title="Remove Bio"
-          >
-            ×
-          </button>
-          
-          <div className={styles.cardSubtitle} style={{ marginTop: '0.4rem', whiteSpace: 'pre-line', lineHeight: '1.5', color: '#374151' }}>
-            {displayedText}
-          </div>
-
-          {isLongText && (
-            <button
-              type="button"
-              onClick={() => setIsExpanded(!isExpanded)}
-              style={{
-                background: 'transparent',
-                border: 'none',
-                color: '#6b7280',
-                fontWeight: '600',
-                cursor: 'pointer',
-                padding: '4px 0 0 0',
-                fontSize: '0.85rem',
-                marginTop: '4px'
-              }}
-            >
-              {isExpanded ? '...less' : '...more'}
-            </button>
-          )}
-        </div>
-      );
-    })()}
-  </div>
-
-  {!aboutBio && (
-    <button type="button" className={styles.addBtn} onClick={() => { setAboutFormText(''); setIsAddAboutOpen(true); }}>
-      + Add Bio
-    </button>
-  )}
-</div>   
-  {/* --- PROJECTS SECTION --- */}
-<div className={styles.sectionBlock}>
-  <h3>Projects</h3>
-  <div className={styles.cardRow}>
-    {projects && projects.map((proj, idx) => {
-      let rawDesc = proj.description || "";
-      let descriptionList = [];
-
-      if (Array.isArray(rawDesc)) {
-        descriptionList = rawDesc.flatMap(item => 
-          typeof item === 'string' ? item.split(/(?:\r?\n)+|\.\s+/) : [item]
-        );
-      } else if (typeof rawDesc === 'string') {
-        descriptionList = rawDesc.split(/(?:\r?\n)+|\.\s+/);
-      }
-
-      descriptionList = descriptionList.map(s => (s != null ? String(s).trim() : '')).filter(Boolean);
-
-      // Truncation logic: show first 2 points unless expanded
-      const isProjectExpanded = expandedProjects[idx] || false;
-      const hasManyPoints = descriptionList.length > 2;
-      const visiblePoints = isProjectExpanded || !hasManyPoints ? descriptionList : descriptionList.slice(0, 2);
-
-      return (
-        <div key={idx} className={styles.itemCard} style={{ position: 'relative', paddingRight: '2rem' }}>
-          <button type="button" className={styles.deleteBtn} onClick={() => handleDeleteProject(idx)} title="Remove Project">×</button>
-          
-          <h4 className={styles.cardTitle} style={{ fontWeight: '600', fontSize: '1rem', color: '#1f2937' }}>
-            {proj.title}
-          </h4>
-
-          {proj.techStack && (
-            <p style={{ fontSize: '0.85rem', color: '#4b5563', margin: '2px 0 6px 0' }}>
-              <strong>Tech Stack:</strong> {proj.techStack}
-            </p>
-          )}
-
-          {descriptionList.length > 0 ? (
-            <div>
-              <ul style={{ paddingLeft: '1.2rem', margin: '4px 0', fontSize: '0.9rem', color: '#374151', listStyleType: 'disc' }}>
-                {visiblePoints.map((point, i) => {
-                  const cleaned = String(point).replace(/\.$/, '');
-                  return cleaned ? (
-                    <li key={i} style={{ marginBottom: '4px', lineHeight: '1.4', display: 'list-item' }}>
-                      {cleaned}.
-                    </li>
-                  ) : null;
-                })}
-              </ul>
-
-              {hasManyPoints && (
-                <button
-                  type="button"
-                  onClick={() => setExpandedProjects(prev => ({ ...prev, [idx]: !isProjectExpanded }))}
+              {headline && (
+                <p
                   style={{
-                    background: 'none',
-                    border: 'none',
-                    color: '#0a66c2',
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                    padding: 0,
-                    marginTop: '2px',
-                    fontSize: '0.85rem'
+                    fontSize: '0.95rem',
+                    color: '#4b5563',
+                    margin: '4px 0 6px 0',
+                    fontWeight: '500',
                   }}
                 >
-                  {isProjectExpanded ? '...less' : '...more'}
+                  {headline}
+                </p>
+              )}
+
+              <div className={styles.networkStats}>
+                {authState.connections?.length || 0} Connections
+              </div>
+            </div>
+
+            <div className={styles.headerActions}>
+              <button
+                type="button"
+                className={styles.editPencilBtn}
+                onClick={() => {
+                  setEditFormData({
+                    name: name || user.name || '',
+                    headline: headline || '',
+                    phone: phone || '',
+                    location: location || '',
+                    github: github || '',
+                  });
+                  setIsEditIntroOpen(true);
+                }}
+                title="Edit Intro"
+              >
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z" />
+                </svg>
+              </button>
+
+              <button
+                type="button"
+                className={styles.resumeBtn}
+                onClick={handleDownloadResume}
+              >
+                Download Resume
+              </button>
+            </div>
+          </div>
+
+          {/* --- ABOUT SECTION --- */}
+          <div className={styles.sectionBlock}>
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+              }}
+            >
+              <h3>About</h3>
+              {aboutBio && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAboutFormText(aboutBio);
+                    setIsAddAboutOpen(true);
+                  }}
+                  style={{
+                    border: 'none',
+                    background: 'transparent',
+                    cursor: 'pointer',
+                    fontSize: '0.9rem',
+                    color: '#0a66c2',
+                    fontWeight: '500',
+                  }}
+                >
+                  ✏️ Edit Bio
                 </button>
               )}
             </div>
-          ) : (
-            <p style={{ margin: '6px 0', fontSize: '0.9rem', color: '#374151', lineHeight: '1.5' }}>
-              {proj.description || ''}
-            </p>
-          )}
 
-          {proj.link && (
-            <a href={proj.link.startsWith('http') ? proj.link : `https://${proj.link}`} target="_blank" rel="noopener noreferrer" style={{ fontSize: '0.85rem', color: '#0a66c2', textDecoration: 'none', display: 'inline-block', marginTop: '4px' }}>
-              View Project ↗
-            </a>
-          )}
-        </div>
-      );
-    })}
-  </div>
-  <button type="button" className={styles.addBtn} onClick={() => { setProjectForm({ title: '', techStack: '', description: '', link: '' }); setIsAddProjectOpen(true); }}>
-    + Add Project
-  </button>
-</div>
+            <div className={styles.cardRow}>
+              {aboutBio &&
+                (() => {
+                  const isLongText = aboutBio.length > 220;
+                  const displayedText =
+                    isExpanded || !isLongText
+                      ? aboutBio
+                      : aboutBio.slice(0, 220) + '...';
+
+                  return (
+                    <div
+                      className={styles.itemCard}
+                      style={{ position: 'relative' }}
+                    >
+                      <button
+                        type="button"
+                        className={styles.deleteBtn}
+                        onClick={async () => {
+                          try {
+                            await saveProfileData({ bio: '' });
+                            setAboutBio('');
+                            await refreshProfile();
+                          } catch (err) {
+                            if (!handleAuthError(err)) {
+                              alert('Error clearing bio');
+                            }
+                          }
+                        }}
+                        title="Remove Bio"
+                      >
+                        ×
+                      </button>
+
+                      <div
+                        className={styles.cardSubtitle}
+                        style={{
+                          marginTop: '0.4rem',
+                          whiteSpace: 'pre-line',
+                          lineHeight: '1.5',
+                          color: '#374151',
+                        }}
+                      >
+                        {displayedText}
+                      </div>
+
+                      {isLongText && (
+                        <button
+                          type="button"
+                          onClick={() => setIsExpanded(!isExpanded)}
+                          style={{
+                            background: 'transparent',
+                            border: 'none',
+                            color: '#6b7280',
+                            fontWeight: '600',
+                            cursor: 'pointer',
+                            padding: '4px 0 0 0',
+                            fontSize: '0.85rem',
+                            marginTop: '4px',
+                          }}
+                        >
+                          {isExpanded ? '...less' : '...more'}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
+            </div>
+
+            {!aboutBio && (
+              <button
+                type="button"
+                className={styles.addBtn}
+                onClick={() => {
+                  setAboutFormText('');
+                  setIsAddAboutOpen(true);
+                }}
+              >
+                + Add Bio
+              </button>
+            )}
+          </div>
+
+          {/* --- PROJECTS SECTION --- */}
+          <div className={styles.sectionBlock}>
+            <h3>Projects</h3>
+            <div className={styles.cardRow}>
+              {projects &&
+                projects.map((proj, idx) => {
+                  const rawDesc = proj.description || '';
+                  let descriptionList = [];
+
+                  if (Array.isArray(rawDesc)) {
+                    descriptionList = rawDesc.flatMap((item) =>
+                      typeof item === 'string'
+                        ? item.split(/(?:\r?\n)+|\.\s+/)
+                        : [item]
+                    );
+                  } else if (typeof rawDesc === 'string') {
+                    descriptionList = rawDesc.split(/(?:\r?\n)+|\.\s+/);
+                  }
+
+                  descriptionList = descriptionList
+                    .map((s) => (s != null ? String(s).trim() : ''))
+                    .filter(Boolean);
+
+                  const isProjectExpanded = expandedProjects[idx] || false;
+                  const hasManyPoints = descriptionList.length > 2;
+                  const visiblePoints =
+                    isProjectExpanded || !hasManyPoints
+                      ? descriptionList
+                      : descriptionList.slice(0, 2);
+
+                  return (
+                    <div
+                      key={idx}
+                      className={styles.itemCard}
+                      style={{ position: 'relative', paddingRight: '2rem' }}
+                    >
+                      <button
+                        type="button"
+                        className={styles.deleteBtn}
+                        onClick={() => handleDeleteProject(idx)}
+                        title="Remove Project"
+                      >
+                        ×
+                      </button>
+
+                      <h4
+                        className={styles.cardTitle}
+                        style={{
+                          fontWeight: '600',
+                          fontSize: '1rem',
+                          color: '#1f2937',
+                        }}
+                      >
+                        {proj.title}
+                      </h4>
+
+                      {proj.techStack && (
+                        <p
+                          style={{
+                            fontSize: '0.85rem',
+                            color: '#4b5563',
+                            margin: '2px 0 6px 0',
+                          }}
+                        >
+                          <strong>Tech Stack:</strong> {proj.techStack}
+                        </p>
+                      )}
+
+                      {descriptionList.length > 0 ? (
+                        <div>
+                          <ul
+                            style={{
+                              paddingLeft: '1.2rem',
+                              margin: '4px 0',
+                              fontSize: '0.9rem',
+                              color: '#374151',
+                              listStyleType: 'disc',
+                            }}
+                          >
+                            {visiblePoints.map((point, i) => {
+                              const cleaned = String(point).replace(/\.$/, '');
+                              return cleaned ? (
+                                <li
+                                  key={i}
+                                  style={{
+                                    marginBottom: '4px',
+                                    lineHeight: '1.4',
+                                    display: 'list-item',
+                                  }}
+                                >
+                                  {cleaned}.
+                                </li>
+                              ) : null;
+                            })}
+                          </ul>
+
+                          {hasManyPoints && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedProjects((prev) => ({
+                                  ...prev,
+                                  [idx]: !isProjectExpanded,
+                                }))
+                              }
+                              style={{
+                                background: 'none',
+                                border: 'none',
+                                color: '#0a66c2',
+                                fontWeight: 600,
+                                cursor: 'pointer',
+                                padding: 0,
+                                marginTop: '2px',
+                                fontSize: '0.85rem',
+                              }}
+                            >
+                              {isProjectExpanded ? '...less' : '...more'}
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <p
+                          style={{
+                            margin: '6px 0',
+                            fontSize: '0.9rem',
+                            color: '#374151',
+                            lineHeight: '1.5',
+                          }}
+                        >
+                          {proj.description || ''}
+                        </p>
+                      )}
+
+                      {proj.link && (
+                        <a
+                          href={
+                            proj.link.startsWith('http')
+                              ? proj.link
+                              : `https://${proj.link}`
+                          }
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={{
+                            fontSize: '0.85rem',
+                            color: '#0a66c2',
+                            textDecoration: 'none',
+                            display: 'inline-block',
+                            marginTop: '4px',
+                          }}
+                        >
+                          View Project ↗
+                        </a>
+                      )}
+                    </div>
+                  );
+                })}
+            </div>
+            <button
+              type="button"
+              className={styles.addBtn}
+              onClick={() => {
+                setProjectForm({
+                  title: '',
+                  techStack: '',
+                  description: '',
+                  link: '',
+                });
+                setIsAddProjectOpen(true);
+              }}
+            >
+              + Add Project
+            </button>
+          </div>
 
           {/* --- EXPERIENCE SECTION --- */}
           <div className={styles.sectionBlock}>
             <h3>Experience</h3>
             <div className={styles.cardRow}>
-              {pastWork && pastWork.map((work, idx) => (
-                <div key={idx} className={styles.itemCard} style={{ position: 'relative' }}>
-                  <button type="button" className={styles.deleteBtn} onClick={() => handleDeleteWork(idx)} title="Remove Experience">×</button>
-                  <h4 className={styles.cardTitle}>{work.position}</h4>
-                  <p className={styles.cardSubtitle}>{work.company} {work.years ? `• ${work.years}` : ''}</p>
-                </div>
-              ))}
+              {pastWork &&
+                pastWork.map((work, idx) => (
+                  <div
+                    key={idx}
+                    className={styles.itemCard}
+                    style={{ position: 'relative' }}
+                  >
+                    <button
+                      type="button"
+                      className={styles.deleteBtn}
+                      onClick={() => handleDeleteWork(idx)}
+                      title="Remove Experience"
+                    >
+                      ×
+                    </button>
+                    <h4 className={styles.cardTitle}>{work.position}</h4>
+                    <p className={styles.cardSubtitle}>
+                      {work.company} {work.years ? `• ${work.years}` : ''}
+                    </p>
+                  </div>
+                ))}
             </div>
-            <button type="button" className={styles.addBtn} onClick={() => setIsAddWorkOpen(true)}>+ Add Experience</button>
+            <button
+              type="button"
+              className={styles.addBtn}
+              onClick={() => setIsAddWorkOpen(true)}
+            >
+              + Add Experience
+            </button>
           </div>
 
           {/* --- EDUCATION SECTION --- */}
           <div className={styles.sectionBlock}>
             <h3>Education</h3>
             <div className={styles.cardRow}>
-              {education && education.map((edu, idx) => (
-                <div key={idx} className={styles.itemCard} style={{ position: 'relative' }}>
-                  <button type="button" className={styles.deleteBtn} onClick={() => handleDeleteEducation(idx)} title="Remove Education">×</button>
-                  <h4 className={styles.cardTitle}>{edu.school}</h4>
-                  <p className={styles.cardSubtitle}>{edu.degree} {edu.year ? `• ${edu.year}` : ''} {edu.percentage ? `• Grade/Score: ${edu.percentage}` : ''}</p>
-                </div>
-              ))}
+              {education &&
+                education.map((edu, idx) => (
+                  <div
+                    key={idx}
+                    className={styles.itemCard}
+                    style={{ position: 'relative' }}
+                  >
+                    <button
+                      type="button"
+                      className={styles.deleteBtn}
+                      onClick={() => handleDeleteEducation(idx)}
+                      title="Remove Education"
+                    >
+                      ×
+                    </button>
+                    <h4 className={styles.cardTitle}>{edu.school}</h4>
+                    <p className={styles.cardSubtitle}>
+                      {edu.degree} {edu.year ? `• ${edu.year}` : ''}{' '}
+                      {edu.percentage ? `• Grade/Score: ${edu.percentage}` : ''}
+                    </p>
+                  </div>
+                ))}
             </div>
-            <button type="button" className={styles.addBtn} onClick={() => setIsAddEduOpen(true)}>+ Add Education</button>
+            <button
+              type="button"
+              className={styles.addBtn}
+              onClick={() => setIsAddEduOpen(true)}
+            >
+              + Add Education
+            </button>
           </div>
 
           {/* --- SKILLS SECTION --- */}
           <div className={styles.sectionBlock}>
             <h3>Skills</h3>
-            <div className={styles.cardRow} style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-              {skills && skills.map((skill, idx) => (
-                <div key={idx} style={{ background: '#f3f4f6', padding: '6px 12px', borderRadius: '20px', display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.9rem' }}>
-                  <span>{skill}</span>
-                  <button type="button" onClick={() => handleDeleteSkill(skill)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', fontWeight: 'bold', color: '#ef4444' }}>×</button>
-                </div>
-              ))}
+            <div
+              className={styles.cardRow}
+              style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}
+            >
+              {skills &&
+                skills.map((skill, idx) => (
+                  <div
+                    key={idx}
+                    style={{
+                      background: '#f3f4f6',
+                      padding: '6px 12px',
+                      borderRadius: '20px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      fontSize: '0.9rem',
+                    }}
+                  >
+                    <span>{skill}</span>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteSkill(skill)}
+                      style={{
+                        border: 'none',
+                        background: 'transparent',
+                        cursor: 'pointer',
+                        fontWeight: 'bold',
+                        color: '#ef4444',
+                      }}
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
             </div>
-            <button type="button" className={styles.addBtn} style={{ marginTop: '10px' }} onClick={() => setIsAddSkillOpen(true)}>+ Add Skill</button>
+            <button
+              type="button"
+              className={styles.addBtn}
+              style={{ marginTop: '10px' }}
+              onClick={() => setIsAddSkillOpen(true)}
+            >
+              + Add Skill
+            </button>
           </div>
 
           {/* --- CERTIFICATIONS SECTION --- */}
           <div className={styles.sectionBlock}>
             <h3>Certifications</h3>
             <div className={styles.cardRow}>
-              {certifications && certifications.map((cert, idx) => (
-                <div key={idx} className={styles.itemCard} style={{ position: 'relative' }}>
-                  <button type="button" className={styles.deleteBtn} onClick={() => handleDeleteCertification(idx)} title="Remove Certification">×</button>
-                  <h4 className={styles.cardTitle}>{typeof cert === 'string' ? cert : cert.title}</h4>
-                  <p className={styles.cardSubtitle}>{cert.issuer ? `${cert.issuer}` : ''} {cert.issueDate ? `(${cert.issueDate})` : ''}</p>
-                </div>
-              ))}
+              {certifications &&
+                certifications.map((cert, idx) => (
+                  <div
+                    key={idx}
+                    className={styles.itemCard}
+                    style={{ position: 'relative' }}
+                  >
+                    <button
+                      type="button"
+                      className={styles.deleteBtn}
+                      onClick={() => handleDeleteCertification(idx)}
+                      title="Remove Certification"
+                    >
+                      ×
+                    </button>
+                    <h4 className={styles.cardTitle}>
+                      {typeof cert === 'string' ? cert : cert.title}
+                    </h4>
+                    <p className={styles.cardSubtitle}>
+                      {cert.issuer ? `${cert.issuer}` : ''}{' '}
+                      {cert.issueDate ? `(${cert.issueDate})` : ''}
+                    </p>
+                  </div>
+                ))}
             </div>
-            <button type="button" className={styles.addBtn} onClick={() => setIsAddCertOpen(true)}>+ Add Certification</button>
+            <button
+              type="button"
+              className={styles.addBtn}
+              onClick={() => setIsAddCertOpen(true)}
+            >
+              + Add Certification
+            </button>
           </div>
-{/* --- POSTS SECTION --- */}
+
+          {/* --- POSTS SECTION --- */}
           <div className={styles.sectionBlock}>
             <h3>Posts ({userPosts.length})</h3>
 
             <div className={styles.postsContainer}>
               {userPosts.length > 0 ? (
                 userPosts.map((post) => {
-                  const isLikedByMe = Array.isArray(post.likes) && post.likes.some(
-                    (id) => String(id) === String(currentLoggedInId)
-                  );
+                  const isLikedByMe =
+                    Array.isArray(post.likes) &&
+                    post.likes.some(
+                      (id) => String(id) === String(currentLoggedInId)
+                    );
 
-                  const likesCount = Array.isArray(post.likes) ? post.likes.length : (post.likes || 0);
-                  const commentsCount = typeof post.comments === 'number'
-                    ? post.comments
-                    : Array.isArray(post.comments)
-                    ? post.comments.length
-                    : 0;
+                  const likesCount = Array.isArray(post.likes)
+                    ? post.likes.length
+                    : post.likes || 0;
+                  const commentsCount =
+                    typeof post.comments === 'number'
+                      ? post.comments
+                      : Array.isArray(post.comments)
+                        ? post.comments.length
+                        : 0;
+
+                  const postTimeLabel = formatPostTime(post.createdAt);
+                  const postTimeTitle = post.createdAt
+                    ? new Date(post.createdAt).toLocaleString('en-IN')
+                    : '';
 
                   return (
                     <div key={post._id} className={styles.singleCard}>
-                      {/* Author Header & Body Text */}
                       <div className={styles.singleCard__profileContainer}>
-                        <img 
-                          className={styles.userProfile} 
-                          src={getAvatarUrl()} 
+                        <img
+                          className={styles.userProfile}
+                          src={getAvatarUrl()}
                           alt="profile"
+                          onError={(e) => {
+                            e.currentTarget.onerror = null;
+                            e.currentTarget.src = DEFAULT_AVATAR;
+                          }}
                           style={{
                             borderRadius: '50%',
                             width: '48px',
                             height: '48px',
-                            objectFit: 'cover'
+                            objectFit: 'cover',
                           }}
                         />
 
                         <div style={{ width: '100%' }}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
-                            <p style={{ fontWeight: 'bold', margin: 0 }}>{name || user.name}</p>
+                          <div
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              width: '100%',
+                            }}
+                          >
+                            <div
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '6px',
+                                flexWrap: 'wrap',
+                              }}
+                            >
+                              <p style={{ fontWeight: 'bold', margin: 0 }}>
+                                {name || user.name}
+                              </p>
+                              {postTimeLabel && (
+                                <span
+                                  title={postTimeTitle}
+                                  style={{ color: '#6b7280', fontSize: '0.8rem' }}
+                                >
+                                  - {postTimeLabel}
+                                </span>
+                              )}
+                            </div>
 
-                            <div 
+                            <div
                               onClick={() => handleDeletePost(post._id)}
-                              style={{ cursor: 'pointer', display: 'flex', alignItems: 'center' }}
+                              style={{
+                                cursor: 'pointer',
+                                display: 'flex',
+                                alignItems: 'center',
+                              }}
                               title="Delete Post"
                             >
-                              <svg 
-                                style={{ height: '20px', color: 'red' }} 
-                                xmlns="http://www.w3.org/2000/svg" 
-                                fill="none" 
-                                viewBox="0 0 24 24" 
-                                strokeWidth={1.5} 
+                              <svg
+                                style={{ height: '20px', color: 'red' }}
+                                xmlns="http://www.w3.org/2000/svg"
+                                fill="none"
+                                viewBox="0 0 24 24"
+                                strokeWidth={1.5}
                                 stroke="currentColor"
                               >
-                                <path strokeLinecap="round" strokeLinejoin="round" d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0" />
+                                <path
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                  d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0"
+                                />
                               </svg>
                             </div>
                           </div>
 
-                          <p style={{ color: 'grey', margin: 0, fontSize: '0.85rem' }}>@{user.username || 'username'}</p>
-                          <p style={{ paddingTop: '0.8rem', margin: 0 }}>{post.body}</p>
+                          <p
+                            style={{
+                              color: 'grey',
+                              margin: 0,
+                              fontSize: '0.85rem',
+                            }}
+                          >
+                            @{user.username || 'username'}
+                          </p>
+                          <p style={{ paddingTop: '0.8rem', margin: 0 }}>
+                            {post.body}
+                          </p>
                         </div>
                       </div>
 
-                      {/* Post Media image strictly constrained */}
-                      {post.media && (
-                        <div className={styles.singleCard__image}>
-                          <img 
-                            src={`${BASE_URL}/${post.media.replace(/\\/g, '/').replace(/^uploads\//i, '')}`} 
-                            alt="post-media" 
-                            onError={(e) => {
-                              e.target.style.display = 'none';
-                            }}
-                          />
-                        </div>
-                      )}
+                      {renderPostMedia(post)}
 
-                      {/* Options Row with Like, Comment, and Share */}
                       <div className={styles.optionsContainer}>
-                        {/* Like Action */}
-                        <div 
+                        <div
                           onClick={async () => {
                             await dispatch(incrementLikes({ post_id: post._id }));
                             dispatch(getAllposts());
                           }}
                           className={styles.singleoption__optioncontainer}
                         >
-                          <svg 
-                            xmlns="http://www.w3.org/2000/svg" 
-                            fill={isLikedByMe ? 'currentColor' : 'none'} 
-                            viewBox="0 0 24 24" 
-                            strokeWidth={1.5} 
+                          <svg
+                            xmlns="http://www.w3.org/2000/svg"
+                            fill={isLikedByMe ? 'currentColor' : 'none'}
+                            viewBox="0 0 24 24"
+                            strokeWidth={1.5}
                             stroke="currentColor"
-                            style={{ color: isLikedByMe ? '#0a66c2' : 'inherit', height: '20px', width: '20px' }}
+                            style={{
+                              color: isLikedByMe ? '#0a66c2' : 'inherit',
+                              height: '20px',
+                              width: '20px',
+                            }}
                           >
-                            <path strokeLinecap="round" strokeLinejoin="round" d="M6.633 10.25c.806 0 1.533-.446 2.031-1.08a9.041 9.041 0 0 1 2.861-2.4c.723-.384 1.35-.956 1.653-1.715a4.498 4.498 0 0 0 .322-1.672V2.75a.75.75 0 0 1 .75-.75 2.25 2.25 0 0 1 2.25 2.25c0 1.152-.26 2.243-.723 3.218-.266.558.107 1.282.725 1.282m0 0h3.126c1.026 0 1.945.694 2.054 1.715.045.422.068.85.068 1.285a11.95 11.95 0 0 1-2.649 7.521c-.388.482-.987.729-1.605.729H13.48c-.483 0-.964-.078-1.423-.23l-3.114-1.04a4.501 4.501 0 0 0-1.423-.23H5.904m10.598-9.75H14.25M5.904 18.5c.083.205.173.405.27.602.197.4-.078.898-.523.898h-.908c-.889 0-1.713-.518-1.972-1.368a12 12 0 0 1-.521-3.507c0-1.553.295-3.036.831-4.398C3.387 9.953 4.167 9.5 5 9.5h1.053c.472 0 .745.556.5.96a8.958 8.958 0 0 0-1.302 4.665c0 1.194.232 2.333.654 3.375Z" />
+                            <path
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              d="M6.633 10.25c.806 0 1.533-.446 2.031-1.08a9.041 9.041 0 0 1 2.861-2.4c.723-.384 1.35-.956 1.653-1.715a4.498 4.498 0 0 0 .322-1.672V2.75a.75.75 0 0 1 .75-.75 2.25 2.25 0 0 1 2.25 2.25c0 1.152-.26 2.243-.723 3.218-.266.558.107 1.282.725 1.282m0 0h3.126c1.026 0 1.945.694 2.054 1.715.045.422.068.85.068 1.285a11.95 11.95 0 0 1-2.649 7.521c-.388.482-.987.729-1.605.729H13.48c-.483 0-.964-.078-1.423-.23l-3.114-1.04a4.501 4.501 0 0 0-1.423-.23H5.904m10.598-9.75H14.25M5.904 18.5c.083.205.173.405.27.602.197.4-.078.898-.523.898h-.908c-.889 0-1.713-.518-1.972-1.368a12 12 0 0 1-.521-3.507c0-1.553.295-3.036.831-4.398C3.387 9.953 4.167 9.5 5 9.5h1.053c.472 0 .745.556.5.96a8.958 8.958 0 0 0-1.302 4.665c0 1.194.232 2.333.654 3.375Z"
+                            />
                           </svg>
                           <p>{likesCount}</p>
                         </div>
 
-                        {/* Comment Action */}
-                        <div 
+                        <div
                           onClick={() => {
                             dispatch(getAllComments({ post_id: post._id }));
-                          }} 
+                          }}
                           className={styles.singleoption__optioncontainer}
                         >
-                          <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" style={{ height: '20px', width: '20px' }}>
-                            <path strokeLinecap="round" strokeLinejoin="round" d="M12 20.25c4.97 0 9-3.694 9-8.25s-4.03-8.25-9-8.25S3 7.444 3 12c0 2.104.859 4.023 2.273 5.48.432.447.74 1.04.586 1.641a4.483 4.483 0 0 1-.923 1.785A5.969 5.969 0 0 0 6 21c1.282 0 2.47-.402 3.445-1.087.81.22 1.668.337 2.555.337Z" />
+                          <svg
+                            xmlns="http://www.w3.org/2000/svg"
+                            fill="none"
+                            viewBox="0 0 24 24"
+                            strokeWidth={1.5}
+                            stroke="currentColor"
+                            style={{ height: '20px', width: '20px' }}
+                          >
+                            <path
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              d="M12 20.25c4.97 0 9-3.694 9-8.25s-4.03-8.25-9-8.25S3 7.444 3 12c0 2.104.859 4.023 2.273 5.48.432.447.74 1.04.586 1.641a4.483 4.483 0 0 1-.923 1.785A5.969 5.969 0 0 0 6 21c1.282 0 2.47-.402 3.445-1.087.81.22 1.668.337 2.555.337Z"
+                            />
                           </svg>
                           <p>{commentsCount}</p>
                         </div>
 
-                        {/* Share Action */}
-                        <div 
+                        <div
                           onClick={async () => {
-                            const postUrl = `${window.location.origin}/dashboard#${post._id}`;
+                            const postUrl = `${window.location.origin}/dashboard?postId=${post._id}`;
                             if (navigator.share) {
                               try {
                                 await navigator.share({
@@ -1031,8 +1585,19 @@ const [expandedProjects, setExpandedProjects] = useState({});
                           }}
                           className={styles.singleoption__optioncontainer}
                         >
-                          <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" style={{ height: '20px', width: '20px' }}>
-                            <path strokeLinecap="round" strokeLinejoin="round" d="M7.217 10.907a2.25 2.25 0 1 0 0 2.186m0-2.186c.18.324.283.696.283 1.093s-.103.77-.283 1.093m0-2.186 9.566-5.314m-9.566 7.5 9.566 5.314m0 0a2.25 2.25 0 1 0 3.935 2.186 2.25 2.25 0 0 0-3.935-2.186Zm0-12.814a2.25 2.25 0 1 0 3.933-2.185 2.25 2.25 0 0 0-3.933 2.185Z" />
+                          <svg
+                            xmlns="http://www.w3.org/2000/svg"
+                            fill="none"
+                            viewBox="0 0 24 24"
+                            strokeWidth={1.5}
+                            stroke="currentColor"
+                            style={{ height: '20px', width: '20px' }}
+                          >
+                            <path
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              d="M7.217 10.907a2.25 2.25 0 1 0 0 2.186m0-2.186c.18.324.283.696.283 1.093s-.103.77-.283 1.093m0-2.186 9.566-5.314m-9.566 7.5 9.566 5.314m0 0a2.25 2.25 0 1 0 3.935 2.186 2.25 2.25 0 0 0-3.935-2.186Zm0-12.814a2.25 2.25 0 1 0 3.933-2.185 2.25 2.25 0 0 0-3.933 2.185Z"
+                            />
                           </svg>
                         </div>
                       </div>
@@ -1046,86 +1611,313 @@ const [expandedProjects, setExpandedProjects] = useState({});
               )}
             </div>
           </div>
-    {/* --- EDIT INTRO MODAL --- */}
-      {isEditIntroOpen && (
-        <div className={styles.modalOverlay} onClick={() => setIsEditIntroOpen(false)}>
-          <div className={styles.modalContent} onClick={(e) => e.stopPropagation()}>
-            <h3>Edit Profile & Resume Info</h3>
-            <form onSubmit={handleSaveIntro}>
-              <div className={styles.formGroup}>
-                <label>Name</label>
-                <input type="text" className={styles.modalInput} value={editFormData.name} onChange={(e) => setEditFormData({ ...editFormData, name: e.target.value })} />
-              </div>
-              <div className={styles.formGroup}>
-                <label>Headline</label>
-                <input type="text" className={styles.modalInput} value={editFormData.headline} onChange={(e) => setEditFormData({ ...editFormData, headline: e.target.value })} />
-              </div>
-              <div className={styles.formGroup}>
-                <label>Phone Number</label>
-                <input type="text" className={styles.modalInput} value={editFormData.phone} onChange={(e) => setEditFormData({ ...editFormData, phone: e.target.value })} />
-              </div>
-              <div className={styles.formGroup}>
-                <label>Location</label>
-                <input type="text" className={styles.modalInput} value={editFormData.location} onChange={(e) => setEditFormData({ ...editFormData, location: e.target.value })} />
-              </div>
-              <div className={styles.formGroup}>
-                <label>GitHub URL</label>
-                <input type="text" className={styles.modalInput} value={editFormData.github} onChange={(e) => setEditFormData({ ...editFormData, github: e.target.value })} />
-              </div>
-              <div className={styles.modalActions}>
-                <button type="button" className={styles.cancelBtn} onClick={() => setIsEditIntroOpen(false)}>Cancel</button>
-                <button type="submit" className={styles.saveBtn}>Save</button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
 
-      {/* --- DEDICATED ABOUT MODAL --- */}
-      {isAddAboutOpen && (
-        <div className={styles.modalOverlay} onClick={() => setIsAddAboutOpen(false)}>
-          <div className={styles.modalContent} onClick={(e) => e.stopPropagation()}>
-            <h3>Edit About</h3>
-            <form onSubmit={handleAddAbout}>
-              <div className={styles.formGroup}>
-                <label>About</label>
-                <textarea 
-                  rows={6}
-                  className={styles.modalInput}
-                  value={aboutFormText} 
-                  onChange={(e) => setAboutFormText(e.target.value)}
-                  placeholder="Write a comprehensive paragraph about your background..."
-                />
+          {/* --- LIGHTBOX MODAL --- */}
+          {lightbox && (
+            <div
+              onClick={() => setLightbox(null)}
+              style={{
+                position: 'fixed',
+                inset: 0,
+                background: 'rgba(2, 6, 23, 0.92)',
+                zIndex: 9999,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                padding: '24px',
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setLightbox(null)}
+                style={{
+                  position: 'fixed',
+                  top: '18px',
+                  right: '22px',
+                  width: '40px',
+                  height: '40px',
+                  borderRadius: '50%',
+                  border: 'none',
+                  background: 'rgba(255,255,255,0.16)',
+                  color: '#fff',
+                  fontSize: '20px',
+                  cursor: 'pointer',
+                }}
+              >
+                ✕
+              </button>
+
+              {lightbox.urls.length > 1 && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setLightbox((prev) => ({
+                      ...prev,
+                      index: (prev.index - 1 + prev.urls.length) % prev.urls.length,
+                    }));
+                  }}
+                  style={{
+                    position: 'fixed',
+                    left: '20px',
+                    width: '44px',
+                    height: '44px',
+                    borderRadius: '50%',
+                    border: 'none',
+                    background: 'rgba(255,255,255,0.16)',
+                    color: '#fff',
+                    fontSize: '22px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  ‹
+                </button>
+              )}
+
+              <img
+                src={lightbox.urls[lightbox.index]}
+                alt={`Photo ${lightbox.index + 1}`}
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  maxWidth: '90vw',
+                  maxHeight: '86vh',
+                  objectFit: 'contain',
+                  borderRadius: '8px',
+                }}
+              />
+
+              {lightbox.urls.length > 1 && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setLightbox((prev) => ({
+                      ...prev,
+                      index: (prev.index + 1) % prev.urls.length,
+                    }));
+                  }}
+                  style={{
+                    position: 'fixed',
+                    right: '20px',
+                    width: '44px',
+                    height: '44px',
+                    borderRadius: '50%',
+                    border: 'none',
+                    background: 'rgba(255,255,255,0.16)',
+                    color: '#fff',
+                    fontSize: '22px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  ›
+                </button>
+              )}
+
+              <div
+                style={{
+                  position: 'fixed',
+                  bottom: '18px',
+                  color: '#e2e8f0',
+                  fontSize: '0.9rem',
+                  fontWeight: 600,
+                }}
+              >
+                {lightbox.index + 1} / {lightbox.urls.length}
               </div>
-              <div className={styles.modalActions}>
-                <button type="button" className={styles.cancelBtn} onClick={() => setIsAddAboutOpen(false)}>Cancel</button>
-                <button type="submit" className={styles.saveBtn}>Save</button>
+            </div>
+          )}
+
+          {/* --- EDIT INTRO MODAL --- */}
+          {isEditIntroOpen && (
+            <div
+              className={styles.modalOverlay}
+              onClick={() => setIsEditIntroOpen(false)}
+            >
+              <div
+                className={styles.modalContent}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <h3>Edit Profile & Resume Info</h3>
+                <form onSubmit={handleSaveIntro}>
+                  <div className={styles.formGroup}>
+                    <label>Name</label>
+                    <input
+                      type="text"
+                      className={styles.modalInput}
+                      value={editFormData.name}
+                      onChange={(e) =>
+                        setEditFormData({ ...editFormData, name: e.target.value })
+                      }
+                    />
+                  </div>
+                  <div className={styles.formGroup}>
+                    <label>Headline</label>
+                    <input
+                      type="text"
+                      className={styles.modalInput}
+                      value={editFormData.headline}
+                      onChange={(e) =>
+                        setEditFormData({
+                          ...editFormData,
+                          headline: e.target.value,
+                        })
+                      }
+                    />
+                  </div>
+                  <div className={styles.formGroup}>
+                    <label>Phone Number</label>
+                    <input
+                      type="text"
+                      className={styles.modalInput}
+                      value={editFormData.phone}
+                      onChange={(e) =>
+                        setEditFormData({ ...editFormData, phone: e.target.value })
+                      }
+                    />
+                  </div>
+                  <div className={styles.formGroup}>
+                    <label>Location</label>
+                    <input
+                      type="text"
+                      className={styles.modalInput}
+                      value={editFormData.location}
+                      onChange={(e) =>
+                        setEditFormData({
+                          ...editFormData,
+                          location: e.target.value,
+                        })
+                      }
+                    />
+                  </div>
+                  <div className={styles.formGroup}>
+                    <label>GitHub URL</label>
+                    <input
+                      type="text"
+                      className={styles.modalInput}
+                      value={editFormData.github}
+                      onChange={(e) =>
+                        setEditFormData({
+                          ...editFormData,
+                          github: e.target.value,
+                        })
+                      }
+                    />
+                  </div>
+                  <div className={styles.modalActions}>
+                    <button
+                      type="button"
+                      className={styles.cancelBtn}
+                      onClick={() => setIsEditIntroOpen(false)}
+                    >
+                      Cancel
+                    </button>
+                    <button type="submit" className={styles.saveBtn}>
+                      Save
+                    </button>
+                  </div>
+                </form>
               </div>
-            </form>
-          </div>
-        </div>
-      )}
-        
+            </div>
+          )}
+
+          {/* --- DEDICATED ABOUT MODAL --- */}
+          {isAddAboutOpen && (
+            <div
+              className={styles.modalOverlay}
+              onClick={() => setIsAddAboutOpen(false)}
+            >
+              <div
+                className={styles.modalContent}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <h3>Edit About</h3>
+                <form onSubmit={handleAddAbout}>
+                  <div className={styles.formGroup}>
+                    <label>About</label>
+                    <textarea
+                      rows={6}
+                      className={styles.modalInput}
+                      value={aboutFormText}
+                      onChange={(e) => setAboutFormText(e.target.value)}
+                      placeholder="Write a comprehensive paragraph about your background..."
+                    />
+                  </div>
+                  <div className={styles.modalActions}>
+                    <button
+                      type="button"
+                      className={styles.cancelBtn}
+                      onClick={() => setIsAddAboutOpen(false)}
+                    >
+                      Cancel
+                    </button>
+                    <button type="submit" className={styles.saveBtn}>
+                      Save
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          )}
+
           {isAddWorkOpen && (
-            <div className={styles.modalOverlay} onClick={() => setIsAddWorkOpen(false)}>
-              <div className={styles.modalContent} onClick={(e) => e.stopPropagation()}>
+            <div
+              className={styles.modalOverlay}
+              onClick={() => setIsAddWorkOpen(false)}
+            >
+              <div
+                className={styles.modalContent}
+                onClick={(e) => e.stopPropagation()}
+              >
                 <h3>Add Experience</h3>
                 <form onSubmit={handleAddWork}>
                   <div className={styles.formGroup}>
                     <label>Company</label>
-                    <input type="text" className={styles.modalInput} value={workForm.company} onChange={(e) => setWorkForm({ ...workForm, company: e.target.value })} required />
+                    <input
+                      type="text"
+                      className={styles.modalInput}
+                      value={workForm.company}
+                      onChange={(e) =>
+                        setWorkForm({ ...workForm, company: e.target.value })
+                      }
+                      required
+                    />
                   </div>
                   <div className={styles.formGroup}>
                     <label>Position</label>
-                    <input type="text" className={styles.modalInput} value={workForm.position} onChange={(e) => setWorkForm({ ...workForm, position: e.target.value })} required />
+                    <input
+                      type="text"
+                      className={styles.modalInput}
+                      value={workForm.position}
+                      onChange={(e) =>
+                        setWorkForm({ ...workForm, position: e.target.value })
+                      }
+                      required
+                    />
                   </div>
                   <div className={styles.formGroup}>
                     <label>Duration / Years</label>
-                    <input type="text" className={styles.modalInput} value={workForm.years} onChange={(e) => setWorkForm({ ...workForm, years: e.target.value })} placeholder="e.g. 2024 - Present" required />
+                    <input
+                      type="text"
+                      className={styles.modalInput}
+                      value={workForm.years}
+                      onChange={(e) =>
+                        setWorkForm({ ...workForm, years: e.target.value })
+                      }
+                      placeholder="e.g. 2024 - Present"
+                      required
+                    />
                   </div>
                   <div className={styles.modalActions}>
-                    <button type="button" className={styles.cancelBtn} onClick={() => setIsAddWorkOpen(false)}>Cancel</button>
-                    <button type="submit" className={styles.saveBtn}>Add</button>
+                    <button
+                      type="button"
+                      className={styles.cancelBtn}
+                      onClick={() => setIsAddWorkOpen(false)}
+                    >
+                      Cancel
+                    </button>
+                    <button type="submit" className={styles.saveBtn}>
+                      Add
+                    </button>
                   </div>
                 </form>
               </div>
@@ -1133,29 +1925,75 @@ const [expandedProjects, setExpandedProjects] = useState({});
           )}
 
           {isAddEduOpen && (
-            <div className={styles.modalOverlay} onClick={() => setIsAddEduOpen(false)}>
-              <div className={styles.modalContent} onClick={(e) => e.stopPropagation()}>
+            <div
+              className={styles.modalOverlay}
+              onClick={() => setIsAddEduOpen(false)}
+            >
+              <div
+                className={styles.modalContent}
+                onClick={(e) => e.stopPropagation()}
+              >
                 <h3>Add Education</h3>
                 <form onSubmit={handleAddEducation}>
                   <div className={styles.formGroup}>
                     <label>School / University</label>
-                    <input type="text" className={styles.modalInput} value={eduForm.school} onChange={(e) => setEduForm({ ...eduForm, school: e.target.value })} required />
+                    <input
+                      type="text"
+                      className={styles.modalInput}
+                      value={eduForm.school}
+                      onChange={(e) =>
+                        setEduForm({ ...eduForm, school: e.target.value })
+                      }
+                      required
+                    />
                   </div>
                   <div className={styles.formGroup}>
                     <label>Degree / Field of Study</label>
-                    <input type="text" className={styles.modalInput} value={eduForm.degree} onChange={(e) => setEduForm({ ...eduForm, degree: e.target.value })} required />
+                    <input
+                      type="text"
+                      className={styles.modalInput}
+                      value={eduForm.degree}
+                      onChange={(e) =>
+                        setEduForm({ ...eduForm, degree: e.target.value })
+                      }
+                      required
+                    />
                   </div>
                   <div className={styles.formGroup}>
                     <label>Year</label>
-                    <input type="text" className={styles.modalInput} value={eduForm.year} onChange={(e) => setEduForm({ ...eduForm, year: e.target.value })} placeholder="e.g. 2023 - 2027" />
+                    <input
+                      type="text"
+                      className={styles.modalInput}
+                      value={eduForm.year}
+                      onChange={(e) =>
+                        setEduForm({ ...eduForm, year: e.target.value })
+                      }
+                      placeholder="e.g. 2023 - 2027"
+                    />
                   </div>
                   <div className={styles.formGroup}>
                     <label>Percentage / Grade</label>
-                    <input type="text" className={styles.modalInput} value={eduForm.percentage} onChange={(e) => setEduForm({ ...eduForm, percentage: e.target.value })} placeholder="e.g. 85%" />
+                    <input
+                      type="text"
+                      className={styles.modalInput}
+                      value={eduForm.percentage}
+                      onChange={(e) =>
+                        setEduForm({ ...eduForm, percentage: e.target.value })
+                      }
+                      placeholder="e.g. 85%"
+                    />
                   </div>
                   <div className={styles.modalActions}>
-                    <button type="button" className={styles.cancelBtn} onClick={() => setIsAddEduOpen(false)}>Cancel</button>
-                    <button type="submit" className={styles.saveBtn}>Add</button>
+                    <button
+                      type="button"
+                      className={styles.cancelBtn}
+                      onClick={() => setIsAddEduOpen(false)}
+                    >
+                      Cancel
+                    </button>
+                    <button type="submit" className={styles.saveBtn}>
+                      Add
+                    </button>
                   </div>
                 </form>
               </div>
@@ -1163,29 +2001,83 @@ const [expandedProjects, setExpandedProjects] = useState({});
           )}
 
           {isAddProjectOpen && (
-            <div className={styles.modalOverlay} onClick={() => setIsAddProjectOpen(false)}>
-              <div className={styles.modalContent} onClick={(e) => e.stopPropagation()}>
+            <div
+              className={styles.modalOverlay}
+              onClick={() => setIsAddProjectOpen(false)}
+            >
+              <div
+                className={styles.modalContent}
+                onClick={(e) => e.stopPropagation()}
+              >
                 <h3>Add Project</h3>
                 <form onSubmit={handleAddProject}>
                   <div className={styles.formGroup}>
                     <label>Project Title</label>
-                    <input type="text" className={styles.modalInput} value={projectForm.title} onChange={(e) => setProjectForm({ ...projectForm, title: e.target.value })} required />
+                    <input
+                      type="text"
+                      className={styles.modalInput}
+                      value={projectForm.title}
+                      onChange={(e) =>
+                        setProjectForm({
+                          ...projectForm,
+                          title: e.target.value,
+                        })
+                      }
+                      required
+                    />
                   </div>
                   <div className={styles.formGroup}>
                     <label>Tech Stack</label>
-                    <input type="text" className={styles.modalInput} value={projectForm.techStack} onChange={(e) => setProjectForm({ ...projectForm, techStack: e.target.value })} placeholder="React, Node.js, MongoDB" />
+                    <input
+                      type="text"
+                      className={styles.modalInput}
+                      value={projectForm.techStack}
+                      onChange={(e) =>
+                        setProjectForm({
+                          ...projectForm,
+                          techStack: e.target.value,
+                        })
+                      }
+                      placeholder="React, Node.js, MongoDB"
+                    />
                   </div>
                   <div className={styles.formGroup}>
                     <label>Description / Bullet Points</label>
-                    <textarea className={styles.modalInput} rows="3" value={projectForm.description} onChange={(e) => setProjectForm({ ...projectForm, description: e.target.value })} />
+                    <textarea
+                      className={styles.modalInput}
+                      rows="3"
+                      value={projectForm.description}
+                      onChange={(e) =>
+                        setProjectForm({
+                          ...projectForm,
+                          description: e.target.value,
+                        })
+                      }
+                    />
                   </div>
                   <div className={styles.formGroup}>
                     <label>Project Link</label>
-                    <input type="text" className={styles.modalInput} value={projectForm.link} onChange={(e) => setProjectForm({ ...projectForm, link: e.target.value })} placeholder="https://..." />
+                    <input
+                      type="text"
+                      className={styles.modalInput}
+                      value={projectForm.link}
+                      onChange={(e) =>
+                        setProjectForm({ ...projectForm, link: e.target.value })
+                      }
+                      placeholder="https://..."
+                    />
                   </div>
                   <div className={styles.modalActions}>
-                    <button type="button" className={styles.cancelBtn} onClick={() => setIsAddProjectOpen(false)}>Cancel</button>
-                    <button type="submit" className={styles.saveBtn}>Add</button>
+                    <button
+                      type="button"
+                      className={styles.cancelBtn}
+                      onClick={() => setIsAddProjectOpen(false)}
+                    >
+                      Cancel
+                    </button>
+                    <button type="submit" className={styles.saveBtn}>
+                      Add
+                    </button>
                   </div>
                 </form>
               </div>
@@ -1193,17 +2085,37 @@ const [expandedProjects, setExpandedProjects] = useState({});
           )}
 
           {isAddSkillOpen && (
-            <div className={styles.modalOverlay} onClick={() => setIsAddSkillOpen(false)}>
-              <div className={styles.modalContent} onClick={(e) => e.stopPropagation()}>
+            <div
+              className={styles.modalOverlay}
+              onClick={() => setIsAddSkillOpen(false)}
+            >
+              <div
+                className={styles.modalContent}
+                onClick={(e) => e.stopPropagation()}
+              >
                 <h3>Add Skill</h3>
                 <form onSubmit={handleAddSkill}>
                   <div className={styles.formGroup}>
                     <label>Skill Name</label>
-                    <input type="text" className={styles.modalInput} value={skillInput} onChange={(e) => setSkillInput(e.target.value)} required />
+                    <input
+                      type="text"
+                      className={styles.modalInput}
+                      value={skillInput}
+                      onChange={(e) => setSkillInput(e.target.value)}
+                      required
+                    />
                   </div>
                   <div className={styles.modalActions}>
-                    <button type="button" className={styles.cancelBtn} onClick={() => setIsAddSkillOpen(false)}>Cancel</button>
-                    <button type="submit" className={styles.saveBtn}>Add</button>
+                    <button
+                      type="button"
+                      className={styles.cancelBtn}
+                      onClick={() => setIsAddSkillOpen(false)}
+                    >
+                      Cancel
+                    </button>
+                    <button type="submit" className={styles.saveBtn}>
+                      Add
+                    </button>
                   </div>
                 </form>
               </div>
@@ -1211,25 +2123,62 @@ const [expandedProjects, setExpandedProjects] = useState({});
           )}
 
           {isAddCertOpen && (
-            <div className={styles.modalOverlay} onClick={() => setIsAddCertOpen(false)}>
-              <div className={styles.modalContent} onClick={(e) => e.stopPropagation()}>
+            <div
+              className={styles.modalOverlay}
+              onClick={() => setIsAddCertOpen(false)}
+            >
+              <div
+                className={styles.modalContent}
+                onClick={(e) => e.stopPropagation()}
+              >
                 <h3>Add Certification</h3>
                 <form onSubmit={handleAddCertification}>
                   <div className={styles.formGroup}>
                     <label>Certification Title</label>
-                    <input type="text" className={styles.modalInput} value={certForm.title} onChange={(e) => setCertForm({ ...certForm, title: e.target.value })} required />
+                    <input
+                      type="text"
+                      className={styles.modalInput}
+                      value={certForm.title}
+                      onChange={(e) =>
+                        setCertForm({ ...certForm, title: e.target.value })
+                      }
+                      required
+                    />
                   </div>
                   <div className={styles.formGroup}>
                     <label>Issuer</label>
-                    <input type="text" className={styles.modalInput} value={certForm.issuer} onChange={(e) => setCertForm({ ...certForm, issuer: e.target.value })} />
+                    <input
+                      type="text"
+                      className={styles.modalInput}
+                      value={certForm.issuer}
+                      onChange={(e) =>
+                        setCertForm({ ...certForm, issuer: e.target.value })
+                      }
+                    />
                   </div>
                   <div className={styles.formGroup}>
                     <label>Issue Date</label>
-                    <input type="text" className={styles.modalInput} value={certForm.issueDate} onChange={(e) => setCertForm({ ...certForm, issueDate: e.target.value })} placeholder="e.g. 2025" />
+                    <input
+                      type="text"
+                      className={styles.modalInput}
+                      value={certForm.issueDate}
+                      onChange={(e) =>
+                        setCertForm({ ...certForm, issueDate: e.target.value })
+                      }
+                      placeholder="e.g. 2025"
+                    />
                   </div>
                   <div className={styles.modalActions}>
-                    <button type="button" className={styles.cancelBtn} onClick={() => setIsAddCertOpen(false)}>Cancel</button>
-                    <button type="submit" className={styles.saveBtn}>Add</button>
+                    <button
+                      type="button"
+                      className={styles.cancelBtn}
+                      onClick={() => setIsAddCertOpen(false)}
+                    >
+                      Cancel
+                    </button>
+                    <button type="submit" className={styles.saveBtn}>
+                      Add
+                    </button>
                   </div>
                 </form>
               </div>
@@ -1238,42 +2187,98 @@ const [expandedProjects, setExpandedProjects] = useState({});
 
           {/* Comments Modal Overlay */}
           {postsState.postId !== '' && (
-            <div onClick={() => dispatch(resetpostId())} className={styles.commentsContainer}>
-              <div onClick={(e) => e.stopPropagation()} className={styles.allCommentsContainer}>
+            <div
+              onClick={() => dispatch(resetpostId())}
+              className={styles.commentsContainer}
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className={styles.allCommentsContainer}
+              >
                 <div className={styles.commentsHeader}>
                   <h3>Comments</h3>
-                  <button onClick={() => dispatch(resetpostId())} className={styles.closeCommentBtn}>✕</button>
+                  <button
+                    type="button"
+                    onClick={() => dispatch(resetpostId())}
+                    className={styles.closeCommentBtn}
+                  >
+                    ✕
+                  </button>
                 </div>
+
                 <div className={styles.commentInputRow}>
                   <input
                     type="text"
                     placeholder="Add a comment..."
                     value={commentText}
                     onChange={(e) => setCommentText(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === 'Enter') handleAddComment(); }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleAddComment();
+                    }}
                     className={styles.commentInputField}
                   />
-                  <button onClick={handleAddComment} className={styles.commentSubmitBtn}>Post</button>
+                  <button
+                    type="button"
+                    onClick={handleAddComment}
+                    className={styles.commentSubmitBtn}
+                  >
+                    Post
+                  </button>
                 </div>
+
                 <div className={styles.commentsList}>
-                  {postsState.comments && postsState.comments.length > 0 ? (
-                    postsState.comments.map((comm) => (
-                      <div key={comm._id} className={styles.singleCommentItem}>
-                        <img
-                          src={`${BASE_URL}/${comm.userId?.profilepicture || 'default.jpg'}`}
-                          alt="avatar"
-                          className={styles.commentUserAvatar}
-                          onError={(e) => { e.target.onerror = null; e.target.src = `${BASE_URL}/default.jpg`; }}
-                        />
-                        <div className={styles.commentContentBubble}>
-                          <div className={styles.commentUserInfo}>
-                            <span className={styles.commentUserName}>{comm.userId?.name || 'User'}</span>
-                            <span className={styles.commentUserHandle}>@{comm.userId?.username?.trim()}</span>
+                  {commentsList.length > 0 ? (
+                    commentsList.map((comm, idx) => {
+                      const rawPic =
+                        comm.userId?.profilepicture || comm.userId?.profilePicture;
+                      const commAvatar = rawPic
+                        ? resolveUploadUrl(rawPic, DEFAULT_AVATAR)
+                        : DEFAULT_AVATAR;
+                      const commentTimeLabel = formatPostTime(comm.createdAt);
+                      const commentTimeTitle = comm.createdAt
+                        ? new Date(comm.createdAt).toLocaleString('en-IN')
+                        : '';
+
+                      return (
+                        <div
+                          key={comm._id || idx}
+                          className={styles.singleCommentItem}
+                        >
+                          <img
+                            src={commAvatar}
+                            alt="avatar"
+                            className={styles.commentUserAvatar}
+                            onError={(e) => {
+                              e.currentTarget.onerror = null;
+                              e.currentTarget.src = DEFAULT_AVATAR;
+                            }}
+                          />
+                          <div className={styles.commentContentBubble}>
+                            <div className={styles.commentUserInfo}>
+                              <span className={styles.commentUserName}>
+                                {comm.userId?.name || 'User'}
+                              </span>
+                              {comm.userId?.username && (
+                                <span className={styles.commentUserHandle}>
+                                  @{comm.userId.username.trim()}
+                                </span>
+                              )}
+                              {commentTimeLabel && (
+                                <span
+                                  title={commentTimeTitle}
+                                  style={{ color: '#6b7280', fontSize: '0.75rem' }}
+                                >
+                                  - {commentTimeLabel}
+                                </span>
+                              )}
+                            </div>
+                            <p className={styles.commentBodyText}>
+                              {comm.comment || comm.commentBody || comm.body}
+                            </p>
                           </div>
-                          <p className={styles.commentBodyText}>{comm.comment || comm.body}</p>
                         </div>
-                      </div>
-                    ))
+                      );
+                    })
                   ) : (
                     <p className={styles.noCommentsText}>No comments yet.</p>
                   )}

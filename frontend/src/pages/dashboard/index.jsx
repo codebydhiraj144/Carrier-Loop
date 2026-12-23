@@ -16,49 +16,207 @@ import UserLayout from '@/layout/UserLayout'
 import DashboardLayout from '@/layout/DashboardLayout'
 import styles from './index.module.css'
 
+const MAX_PHOTOS = 8
+
+const DEFAULT_AVATAR =
+  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='32' fill='%23e2e8f0'/%3E%3Ccircle cx='32' cy='24' r='11' fill='%2394a3b8'/%3E%3Cpath d='M12 55c3.5-10 11.5-15 20-15s16.5 5 20 15' fill='%2394a3b8'/%3E%3C/svg%3E"
+
+function resolveMediaUrl(value, fallback = DEFAULT_AVATAR) {
+  if (!value) return fallback
+  const raw = typeof value === 'string'
+    ? value.trim()
+    : String(value?.url || value?.path || value?.filename || '').trim()
+  if (!raw) return fallback
+  if (/^https?:\/\//i.test(raw) || raw.startsWith('data:image/')) return raw
+
+  const base = String(BASE_URL || 'http://localhost:9090').replace(/\/+$/, '')
+  const clean = raw.replace(/\\/g, '/').replace(/^\/+/, '')
+
+  if (clean.startsWith('uploads/')) {
+    return `${base}/${encodeURI(clean)}`
+  }
+  return `${base}/uploads/${encodeURI(clean)}`
+}
+
+function resolveAvatarUrl(userObj) {
+  const raw =
+    userObj?.profilepicture ??
+    userObj?.profilePicture ??
+    userObj?.userId?.profilepicture ??
+    userObj?.userId?.profilePicture ??
+    ''
+
+  const trimmed = typeof raw === 'string' ? raw.trim() : ''
+  if (!trimmed || trimmed === 'default.jpg' || trimmed === 'uploads/default.jpg') {
+    return DEFAULT_AVATAR
+  }
+  return resolveMediaUrl(trimmed, DEFAULT_AVATAR)
+}
+
+function extractPostMedia(post) {
+  const candidates = [
+    post?.mediaList,
+    post?.mediaFiles,
+    post?.images,
+    post?.photos,
+    post?.media,
+  ]
+
+  const collected = []
+  for (const entry of candidates) {
+    if (!entry) continue
+    if (Array.isArray(entry)) {
+      for (const item of entry) {
+        if (item) collected.push(item)
+      }
+    } else {
+      collected.push(entry)
+    }
+  }
+
+  const seen = new Set()
+  const unique = []
+  for (const item of collected) {
+    const key = typeof item === 'string'
+      ? item.trim()
+      : String(item?.filename || item?.url || item?.path || JSON.stringify(item))
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    unique.push(item)
+  }
+  return unique
+}
+
+function formatPostTime(dateValue) {
+  if (!dateValue) return ''
+  const date = new Date(dateValue)
+  if (Number.isNaN(date.getTime())) return ''
+
+  const diffSec = Math.floor((Date.now() - date.getTime()) / 1000)
+  if (diffSec < 60) return 'Just now'
+
+  const diffMin = Math.floor(diffSec / 60)
+  if (diffMin < 60) return `${diffMin}m`
+
+  const diffHr = Math.floor(diffMin / 60)
+  if (diffHr < 24) return `${diffHr}h`
+
+  const diffDays = Math.floor(diffHr / 24)
+  if (diffDays < 7) return `${diffDays}d`
+
+  return date.toLocaleDateString('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    year: date.getFullYear() !== new Date().getFullYear() ? 'numeric' : undefined,
+  })
+}
+
 export default function Dashboard() {
   const router = useRouter()
   const dispatch = useDispatch()
   const authState = useSelector((state) => state.auth)
   const postsState = useSelector((state) => state.post)
 
-  const [isTokenThere, setIsTokenThere] = useState(false)
+  const [authChecked, setAuthChecked] = useState(false)
   const [postContent, setPostContent] = useState("")
-  const [fileContent, setFileContent] = useState(null)
+  const [selectedFiles, setSelectedFiles] = useState([])
+  const [filePreviews, setFilePreviews] = useState([])
   const [commentText, setCommentText] = useState("")
-  const [replyTarget, setReplyTarget] = useState(null) // { commentId, name }
+  const [replyTarget, setReplyTarget] = useState(null)
   const [replyText, setReplyText] = useState("")
+  const [brokenMediaKeys, setBrokenMediaKeys] = useState({})
+  const [lightbox, setLightbox] = useState(null)
+
+  const loadedRef = useRef(false)
+  const handledPostIdRef = useRef("")
   const postRefs = useRef({})
   const replyInputRef = useRef(null)
+  const fileInputRef = useRef(null)
 
   const targetPostId = router.query.postId ? String(router.query.postId) : ""
   const openComments = router.query.openComments === "1"
 
   useEffect(() => {
-    const token = localStorage.getItem('token')
-    if (!token) {
-      router.push('/login')
-    } else {
-      setIsTokenThere(true)
+    if (!selectedFiles.length) {
+      setFilePreviews([])
+      return
     }
-  }, [router])
+    const urls = selectedFiles.map((file) => URL.createObjectURL(file))
+    setFilePreviews(urls)
+    return () => {
+      urls.forEach((url) => URL.revokeObjectURL(url))
+    }
+  }, [selectedFiles])
+
+  const handleSelectFiles = (e) => {
+    const incoming = Array.from(e.target.files || [])
+    if (!incoming.length) return
+
+    setSelectedFiles((prev) => {
+      const merged = [...prev, ...incoming]
+      return merged.slice(0, MAX_PHOTOS)
+    })
+
+    if (fileInputRef.current) {
+      fileInputRef.current.value = ""
+    }
+  }
+
+  const handleRemoveSelectedFile = (indexToRemove) => {
+    setSelectedFiles((prev) => prev.filter((_, idx) => idx !== indexToRemove))
+  }
+
+  const handleClearFiles = () => {
+    setSelectedFiles([])
+    setFilePreviews([])
+    if (fileInputRef.current) {
+      fileInputRef.current.value = ""
+    }
+  }
 
   useEffect(() => {
-    if (isTokenThere) {
-      const token = localStorage.getItem('token')
-      if (token) {
-        dispatch(getAllposts())
-        dispatch(getAboutUser({ token }))
+    if (loadedRef.current) return
+    loadedRef.current = true
+
+    let active = true
+
+    async function loadDashboard() {
+      dispatch(getAllposts())
+      if (!authState.all_profiles_fetched) {
         dispatch(getAllUsers())
       }
+
+      const result = await dispatch(getAboutUser())
+      if (!active) return
+
+      if (getAboutUser.rejected.match(result)) {
+        const status =
+          result.payload?.status ??
+          result.payload?.statusCode ??
+          result.error?.status
+        if (status === 401 && router.pathname !== "/login") {
+          router.replace("/login")
+          return
+        }
+      }
+
+      setAuthChecked(true)
     }
-  }, [isTokenThere, dispatch])
+
+    loadDashboard()
+    return () => {
+      active = false
+    }
+  }, [dispatch, router, authState.all_profiles_fetched])
 
   useEffect(() => {
     if (!router.isReady || !targetPostId || !postsState.posts?.length) return
+    if (handledPostIdRef.current === targetPostId) return
 
     const exists = postsState.posts.some((p) => String(p._id) === targetPostId)
     if (!exists) return
+
+    handledPostIdRef.current = targetPostId
 
     if (openComments) {
       dispatch(getAllComments({ post_id: targetPostId }))
@@ -94,6 +252,27 @@ export default function Dashboard() {
     }
   }, [replyTarget])
 
+  useEffect(() => {
+    if (!lightbox) return
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") setLightbox(null)
+      if (e.key === "ArrowRight") {
+        setLightbox((prev) =>
+          prev ? { ...prev, index: (prev.index + 1) % prev.urls.length } : null
+        )
+      }
+      if (e.key === "ArrowLeft") {
+        setLightbox((prev) =>
+          prev
+            ? { ...prev, index: (prev.index - 1 + prev.urls.length) % prev.urls.length }
+            : null
+        )
+      }
+    }
+    window.addEventListener("keydown", onKeyDown)
+    return () => window.removeEventListener("keydown", onKeyDown)
+  }, [lightbox])
+
   const handleOpenProfile = (user) => {
     const username = user?.username?.trim()
     const userId = user?._id || user?.id
@@ -106,9 +285,16 @@ export default function Dashboard() {
   }
 
   const handleUpload = async () => {
-    await dispatch(createPost({ file: fileContent, body: postContent }))
+    if (!postContent.trim() && !selectedFiles.length) return
+    await dispatch(
+      createPost({
+        file: selectedFiles[0] || null,
+        files: selectedFiles,
+        body: postContent,
+      })
+    )
     setPostContent("")
-    setFileContent(null)
+    handleClearFiles()
     dispatch(getAllposts())
   }
 
@@ -146,13 +332,180 @@ export default function Dashboard() {
     dispatch(resetpostId())
   }
 
+  const renderPostMediaCollage = (post) => {
+    const rawMedia = extractPostMedia(post)
+    const validMedia = rawMedia
+      .map((item, i) => {
+        const key = `${post._id}-${i}`
+        const url = resolveMediaUrl(item, '')
+        return { key, url }
+      })
+      .filter((m) => m.url && !brokenMediaKeys[m.key])
+
+    if (!validMedia.length) return null
+
+    const urls = validMedia.map((m) => m.url)
+    const count = validMedia.length
+
+    const markBroken = (key) => {
+      setBrokenMediaKeys((prev) => ({ ...prev, [key]: true }))
+    }
+
+    const tileImgStyle = {
+      width: '100%',
+      height: '100%',
+      objectFit: 'cover',
+      display: 'block',
+      cursor: 'pointer',
+    }
+
+    if (count === 1) {
+      return (
+        <div className={styles.singleCard__image}>
+          <img
+            src={validMedia[0].url}
+            alt="post-media"
+            style={{ cursor: 'pointer' }}
+            onClick={() => setLightbox({ urls, index: 0 })}
+            onError={() => markBroken(validMedia[0].key)}
+          />
+        </div>
+      )
+    }
+
+    if (count === 2) {
+      return (
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: '1fr 1fr',
+            gap: '3px',
+            marginTop: '0.65rem',
+            borderRadius: '10px',
+            overflow: 'hidden',
+            height: '320px',
+            background: '#0f172a',
+          }}
+        >
+          {validMedia.map((m, idx) => (
+            <img
+              key={m.key}
+              src={m.url}
+              alt={`post-media-${idx + 1}`}
+              style={tileImgStyle}
+              onClick={() => setLightbox({ urls, index: idx })}
+              onError={() => markBroken(m.key)}
+            />
+          ))}
+        </div>
+      )
+    }
+
+    if (count === 3) {
+      return (
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: '1fr 1fr',
+            gridTemplateRows: '280px 135px',
+            gap: '3px',
+            marginTop: '0.65rem',
+            borderRadius: '10px',
+            overflow: 'hidden',
+            background: '#0f172a',
+          }}
+        >
+          <img
+            src={validMedia[0].url}
+            alt="post-media-1"
+            style={{ ...tileImgStyle, gridColumn: '1 / -1' }}
+            onClick={() => setLightbox({ urls, index: 0 })}
+            onError={() => markBroken(validMedia[0].key)}
+          />
+          {validMedia.slice(1, 3).map((m, idx) => (
+            <img
+              key={m.key}
+              src={m.url}
+              alt={`post-media-${idx + 2}`}
+              style={tileImgStyle}
+              onClick={() => setLightbox({ urls, index: idx + 1 })}
+              onError={() => markBroken(m.key)}
+            />
+          ))}
+        </div>
+      )
+    }
+
+    const extraCount = count - 4
+    const bottomThree = validMedia.slice(1, 4)
+
+    return (
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(3, 1fr)',
+          gridTemplateRows: '290px 122px',
+          gap: '3px',
+          marginTop: '0.65rem',
+          borderRadius: '10px',
+          overflow: 'hidden',
+          background: '#0f172a',
+        }}
+      >
+        <img
+          src={validMedia[0].url}
+          alt="post-media-1"
+          style={{ ...tileImgStyle, gridColumn: '1 / -1' }}
+          onClick={() => setLightbox({ urls, index: 0 })}
+          onError={() => markBroken(validMedia[0].key)}
+        />
+
+        {bottomThree.map((m, idx) => {
+          const realIndex = idx + 1
+          const isLastTile = idx === 2 && extraCount > 0
+
+          return (
+            <div
+              key={m.key}
+              style={{ position: 'relative', width: '100%', height: '100%', overflow: 'hidden' }}
+              onClick={() => setLightbox({ urls, index: realIndex })}
+            >
+              <img
+                src={m.url}
+                alt={`post-media-${realIndex + 1}`}
+                style={tileImgStyle}
+                onError={() => markBroken(m.key)}
+              />
+              {isLastTile && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    inset: 0,
+                    background: 'rgba(15, 23, 42, 0.62)',
+                    color: '#fff',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontSize: '1.75rem',
+                    fontWeight: 600,
+                    letterSpacing: '-0.02em',
+                    pointerEvents: 'none',
+                  }}
+                >
+                  +{extraCount}
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
+    )
+  }
+
   const currentUser = authState.user?.profile || authState.user || authState.profile
 
   if (currentUser) {
-    const userAvatar =
-      currentUser?.userId?.profilepicture ||
-      currentUser?.profilepicture ||
-      'default.jpg'
+    const userAvatar = resolveAvatarUrl(currentUser)
 
     const currentLoggedInId =
       currentUser?.userId?._id ||
@@ -162,49 +515,216 @@ export default function Dashboard() {
     return (
       <UserLayout>
         <DashboardLayout>
-          {/* Main Scroll Component / Feed */}
           <div className={styles.scrollComponent}>
-            {/* Create Post Bar */}
-            <div className={styles.createPostContainer}>
-              <img
-                className={styles.userprofile}
-                src={`${BASE_URL}/${userAvatar}`}
-                alt="profile"
-              />
+            <div
+              className={styles.createPostContainer}
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: "12px",
+                background: "#fff",
+                border: "1px solid #e2e8f0",
+                borderRadius: "12px",
+                padding: "16px",
+              }}
+            >
+              <div style={{ display: "flex", gap: "12px", alignItems: "flex-start" }}>
+                <img
+                  className={styles.userprofile}
+                  src={userAvatar}
+                  alt="profile"
+                  onError={(e) => {
+                    e.currentTarget.onerror = null
+                    e.currentTarget.src = DEFAULT_AVATAR
+                  }}
+                  style={{
+                    width: "48px",
+                    height: "48px",
+                    borderRadius: "50%",
+                    objectFit: "cover",
+                    flexShrink: 0,
+                  }}
+                />
 
-              <textarea
-                onChange={(e) => setPostContent(e.target.value)}
-                value={postContent}
-                placeholder="What's in your mind ?"
-                className={styles.textArea}
-              />
+                <textarea
+                  onChange={(e) => setPostContent(e.target.value)}
+                  value={postContent}
+                  placeholder="What's in your mind ?"
+                  className={styles.textArea}
+                  rows={filePreviews.length ? 2 : 3}
+                  style={{
+                    width: "100%",
+                    resize: "none",
+                    border: "1px solid #e2e8f0",
+                    borderRadius: "10px",
+                    padding: "10px 12px",
+                    fontSize: "0.95rem",
+                    outline: "none",
+                  }}
+                />
+              </div>
 
-              <label htmlFor="fileUpload">
-                <div className={styles.fab}>
-                  <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" width="24" height="24">
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
-                  </svg>
-                </div>
-              </label>
-
-              <input
-                onChange={(e) => setFileContent(e.target.files[0])}
-                type="file"
-                hidden
-                id="fileUpload"
-              />
-
-              {postContent.length > 0 && (
-                <div onClick={handleUpload} className={styles.uploadButton}>
-                  Post
+              {filePreviews.length > 0 && (
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fill, minmax(110px, 1fr))",
+                    gap: "8px",
+                    padding: "8px",
+                    borderRadius: "10px",
+                    border: "1px solid #e2e8f0",
+                    background: "#f8fafc",
+                  }}
+                >
+                  {filePreviews.map((src, idx) => (
+                    <div
+                      key={`${src}-${idx}`}
+                      style={{
+                        position: "relative",
+                        borderRadius: "8px",
+                        overflow: "hidden",
+                        height: "105px",
+                        border: "1px solid #cbd5e1",
+                      }}
+                    >
+                      <img
+                        src={src}
+                        alt={`Selected preview ${idx + 1}`}
+                        style={{
+                          width: "100%",
+                          height: "100%",
+                          objectFit: "cover",
+                          display: "block",
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveSelectedFile(idx)}
+                        aria-label={`Remove image ${idx + 1}`}
+                        style={{
+                          position: "absolute",
+                          top: "6px",
+                          right: "6px",
+                          width: "24px",
+                          height: "24px",
+                          borderRadius: "50%",
+                          border: "none",
+                          background: "rgba(15, 23, 42, 0.78)",
+                          color: "#fff",
+                          fontSize: "12px",
+                          fontWeight: 700,
+                          cursor: "pointer",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                        }}
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  ))}
                 </div>
               )}
+
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  borderTop: "1px solid #f1f5f9",
+                  paddingTop: "10px",
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                  <label
+                    htmlFor="fileUpload"
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "8px",
+                      cursor: "pointer",
+                      color: "#0a66c2",
+                      fontWeight: 600,
+                      fontSize: "0.9rem",
+                      padding: "6px 12px",
+                      borderRadius: "8px",
+                      background: "#f0f7ff",
+                    }}
+                  >
+                    <svg
+                      xmlns="http://www.w3.org/2000/svg"
+                      fill="none"
+                      viewBox="0 0 24 24"
+                      strokeWidth={1.5}
+                      stroke="currentColor"
+                      width="20"
+                      height="20"
+                    >
+                      <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        d="m2.25 15.75 5.159-5.159a2.25 2.25 0 0 1 3.182 0l5.159 5.159m-1.5-1.5 1.409-1.409a2.25 2.25 0 0 1 3.182 0l2.909 2.909m-18 3.75h16.5a1.5 1.5 0 0 0 1.5-1.5V6a1.5 1.5 0 0 0-1.5-1.5H3.75A1.5 1.5 0 0 0 2.25 6v12a1.5 1.5 0 0 0 1.5 1.5Zm10.5-11.25h.008v.008h-.008V8.25Zm.375 0a.375.375 0 1 1-.75 0 .375.375 0 0 1 .75 0Z"
+                      />
+                    </svg>
+                    <span>
+                      {selectedFiles.length
+                        ? `Add Photos (${selectedFiles.length}/${MAX_PHOTOS})`
+                        : "Photos"}
+                    </span>
+                  </label>
+
+                  {selectedFiles.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleClearFiles}
+                      style={{
+                        background: "none",
+                        border: "none",
+                        color: "#64748b",
+                        fontSize: "0.82rem",
+                        cursor: "pointer",
+                        fontWeight: 600,
+                      }}
+                    >
+                      Clear all
+                    </button>
+                  )}
+                </div>
+
+                <input
+                  ref={fileInputRef}
+                  onChange={handleSelectFiles}
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  hidden
+                  id="fileUpload"
+                />
+
+                {(postContent.trim().length > 0 || selectedFiles.length > 0) && (
+                  <button
+                    type="button"
+                    onClick={handleUpload}
+                    className={styles.uploadButton}
+                    style={{
+                      background: "#0a66c2",
+                      color: "#fff",
+                      border: "none",
+                      padding: "8px 20px",
+                      borderRadius: "20px",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                  >
+                    Post
+                  </button>
+                )}
+              </div>
             </div>
 
-            {/* Posts Feed */}
             <div className={styles.postsContainer}>
               {postsState.posts?.map((post) => {
-                const pic = post.userId?.profilepicture || post.userId?.profilePicture || 'default.jpg'
+                const pic = resolveAvatarUrl(post.userId)
                 const postOwnerId = post.userId?._id || post.userId
                 const isOwner = String(postOwnerId) === String(currentLoggedInId)
                 const isHighlighted = targetPostId && String(post._id) === targetPostId
@@ -222,6 +742,11 @@ export default function Dashboard() {
                   : Array.isArray(post.comments)
                   ? post.comments.length
                   : 0
+
+                const postTimeLabel = formatPostTime(post.createdAt)
+                const postTimeTitle = post.createdAt
+                  ? new Date(post.createdAt).toLocaleString('en-IN')
+                  : ''
 
                 return (
                   <div
@@ -242,25 +767,37 @@ export default function Dashboard() {
                         : undefined
                     }
                   >
-                    {/* Top profile header: Avatar + Name + Info */}
                     <div className={styles.singleCard__profileContainer}>
                       <img
                         className={styles.userProfile}
-                        src={`${BASE_URL}/${pic}`}
+                        src={pic}
                         alt="profile"
                         onClick={() => handleOpenProfile(post.userId)}
+                        onError={(e) => {
+                          e.currentTarget.onerror = null
+                          e.currentTarget.src = DEFAULT_AVATAR
+                        }}
                         style={{ cursor: "pointer" }}
                       />
 
                       <div style={{ width: "100%" }}>
-                        {/* Name & Trash Row */}
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", width: "100%" }}>
-                          <p
-                            style={{ fontWeight: "bold", margin: 0, cursor: "pointer" }}
-                            onClick={() => handleOpenProfile(post.userId)}
-                          >
-                            {post.userId?.name}
-                          </p>
+                          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                            <p
+                              style={{ fontWeight: "bold", margin: 0, cursor: "pointer" }}
+                              onClick={() => handleOpenProfile(post.userId)}
+                            >
+                              {post.userId?.name}
+                            </p>
+                            {postTimeLabel && (
+                              <span
+                                title={postTimeTitle}
+                                style={{ color: "#6b7280", fontSize: "0.8rem" }}
+                              >
+                                - {postTimeLabel}
+                              </span>
+                            )}
+                          </div>
 
                           {isOwner && (
                             <div
@@ -294,16 +831,9 @@ export default function Dashboard() {
                       </div>
                     </div>
 
-                    {/* Post Image */}
-                    {post.media && (
-                      <div className={styles.singleCard__image}>
-                        <img src={`${BASE_URL}/${post.media}`} alt="post-media" />
-                      </div>
-                    )}
+                    {renderPostMediaCollage(post)}
 
-                    {/* Options Row: Like, Comment, Share */}
                     <div className={styles.optionsContainer}>
-                      {/* Like Action */}
                       <div
                         onClick={async () => {
                           await dispatch(incrementLikes({ post_id: post._id }))
@@ -324,7 +854,6 @@ export default function Dashboard() {
                         <p>{likesCount}</p>
                       </div>
 
-                      {/* Comment Action with Count */}
                       <div
                         onClick={() => {
                           dispatch(getAllComments({ post_id: post._id }))
@@ -337,7 +866,6 @@ export default function Dashboard() {
                         <p>{commentsCount}</p>
                       </div>
 
-                      {/* Share Action */}
                       <div
                         onClick={async () => {
                           const postUrl = `${window.location.origin}/dashboard?postId=${post._id}`
@@ -367,7 +895,120 @@ export default function Dashboard() {
             </div>
           </div>
 
-          {/* Comments Modal / Overlay */}
+          {lightbox && (
+            <div
+              onClick={() => setLightbox(null)}
+              style={{
+                position: 'fixed',
+                inset: 0,
+                background: 'rgba(2, 6, 23, 0.92)',
+                zIndex: 9999,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                padding: '24px',
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setLightbox(null)}
+                style={{
+                  position: 'fixed',
+                  top: '18px',
+                  right: '22px',
+                  width: '40px',
+                  height: '40px',
+                  borderRadius: '50%',
+                  border: 'none',
+                  background: 'rgba(255,255,255,0.16)',
+                  color: '#fff',
+                  fontSize: '20px',
+                  cursor: 'pointer',
+                }}
+              >
+                ✕
+              </button>
+
+              {lightbox.urls.length > 1 && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setLightbox((prev) => ({
+                      ...prev,
+                      index: (prev.index - 1 + prev.urls.length) % prev.urls.length,
+                    }))
+                  }}
+                  style={{
+                    position: 'fixed',
+                    left: '20px',
+                    width: '44px',
+                    height: '44px',
+                    borderRadius: '50%',
+                    border: 'none',
+                    background: 'rgba(255,255,255,0.16)',
+                    color: '#fff',
+                    fontSize: '22px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  ‹
+                </button>
+              )}
+
+              <img
+                src={lightbox.urls[lightbox.index]}
+                alt={`Photo ${lightbox.index + 1}`}
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  maxWidth: '90vw',
+                  maxHeight: '86vh',
+                  objectFit: 'contain',
+                  borderRadius: '8px',
+                }}
+              />
+
+              {lightbox.urls.length > 1 && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setLightbox((prev) => ({
+                      ...prev,
+                      index: (prev.index + 1) % prev.urls.length,
+                    }))
+                  }}
+                  style={{
+                    position: 'fixed',
+                    right: '20px',
+                    width: '44px',
+                    height: '44px',
+                    borderRadius: '50%',
+                    border: 'none',
+                    background: 'rgba(255,255,255,0.16)',
+                    color: '#fff',
+                    fontSize: '22px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  ›
+                </button>
+              )}
+
+              <div
+                style={{
+                  position: 'fixed',
+                  bottom: '18px',
+                  color: '#e2e8f0',
+                  fontSize: '0.9rem',
+                  fontWeight: 600,
+                }}
+              >
+                {lightbox.index + 1} / {lightbox.urls.length}
+              </div>
+            </div>
+          )}
+
           {postsState.postId !== "" && (
             <div
               onClick={closeCommentsModal}
@@ -387,7 +1028,6 @@ export default function Dashboard() {
                   </button>
                 </div>
 
-                {/* Comment Input */}
                 <div className={styles.commentInputRow}>
                   <input
                     type="text"
@@ -407,7 +1047,6 @@ export default function Dashboard() {
                   </button>
                 </div>
 
-                {/* Top Reply Composer (appears under top comment box when Reply is clicked) */}
                 {replyTarget && (
                   <div
                     style={{
@@ -473,7 +1112,6 @@ export default function Dashboard() {
                   </div>
                 )}
 
-                {/* Comments List */}
                 <div className={styles.commentsList}>
                   {postsState.comments && postsState.comments.length > 0 ? (
                     postsState.comments.map((comm) => {
@@ -485,16 +1123,24 @@ export default function Dashboard() {
                         commenter.currentPost ||
                         commenter.headline ||
                         ""
+                      const commentTimeLabel = formatPostTime(comm.createdAt)
+                      const commentTimeTitle = comm.createdAt
+                        ? new Date(comm.createdAt).toLocaleString('en-IN')
+                        : ''
                       const isSelectedForReply =
                         replyTarget && String(replyTarget.commentId) === String(comm._id)
 
                       return (
                         <div key={comm._id} className={styles.singleCommentItem}>
                           <img
-                            src={`${BASE_URL}/${commenter.profilepicture || 'default.jpg'}`}
+                            src={resolveAvatarUrl(commenter)}
                             alt={commenterName}
                             className={styles.commentUserAvatar}
                             onClick={() => handleOpenProfile(commenter)}
+                            onError={(e) => {
+                              e.currentTarget.onerror = null
+                              e.currentTarget.src = DEFAULT_AVATAR
+                            }}
                             style={{ cursor: "pointer" }}
                           />
                           <div className={styles.commentContentBubble} style={{ flex: 1, minWidth: 0 }}>
@@ -507,23 +1153,33 @@ export default function Dashboard() {
                                 gap: "1px",
                               }}
                             >
-                              <button
-                                type="button"
-                                onClick={() => handleOpenProfile(commenter)}
-                                style={{
-                                  background: "none",
-                                  border: "none",
-                                  padding: 0,
-                                  margin: 0,
-                                  fontWeight: 700,
-                                  fontSize: "0.9rem",
-                                  color: "#0f172a",
-                                  cursor: "pointer",
-                                  textAlign: "left",
-                                }}
-                              >
-                                {commenterName}
-                              </button>
+                              <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenProfile(commenter)}
+                                  style={{
+                                    background: "none",
+                                    border: "none",
+                                    padding: 0,
+                                    margin: 0,
+                                    fontWeight: 700,
+                                    fontSize: "0.9rem",
+                                    color: "#0f172a",
+                                    cursor: "pointer",
+                                    textAlign: "left",
+                                  }}
+                                >
+                                  {commenterName}
+                                </button>
+                                {commentTimeLabel && (
+                                  <span
+                                    title={commentTimeTitle}
+                                    style={{ color: "#6b7280", fontSize: "0.75rem" }}
+                                  >
+                                    - {commentTimeLabel}
+                                  </span>
+                                )}
+                              </div>
                               {commenterHeadline && (
                                 <span
                                   className={styles.commentUserHandle}
@@ -590,7 +1246,7 @@ export default function Dashboard() {
   return (
     <UserLayout>
       <DashboardLayout>
-        <h2>Loading...</h2>
+        <h2>{authChecked ? "Redirecting..." : "Loading..."}</h2>
       </DashboardLayout>
     </UserLayout>
   )

@@ -2,6 +2,7 @@ import { Router } from "express";
 import multer from "multer";
 import path from "path";
 import fs from "fs";
+import { requireAuth, requireRole } from "../middleware/auth.js";
 import {
   applyToJob,
   getMyApplications,
@@ -9,6 +10,7 @@ import {
   markApplicationRead,
   getRecruiterApplications,
   updateApplicationStatus,
+  analyzeApplicationResume,
 } from "../controllers/application.controller.js";
 
 const router = Router();
@@ -37,10 +39,13 @@ const uploadResume = multer({
   },
 });
 
-router.post("/applications/apply", uploadResume.single("resume"), applyToJob);
-router.get("/applications/my", getMyApplications);
-router.get("/applications/job/:jobId", getJobApplicants);
-router.get("/applications/recruiter", getRecruiterApplications);
-router.patch("/applications/:applicationId/read", markApplicationRead);
-router.patch("/applications/:applicationId/status", updateApplicationStatus);
+router.post("/applications/apply", requireAuth, uploadResume.single("resume"), applyToJob);
+router.get("/applications/my", requireAuth, getMyApplications);
+
+router.get("/applications/job/:jobId", requireAuth, requireRole("recruiter"), getJobApplicants);
+router.get("/applications/recruiter", requireAuth, requireRole("recruiter"), getRecruiterApplications);
+router.patch("/applications/:applicationId/read", requireAuth, requireRole("recruiter"), markApplicationRead);
+router.patch("/applications/:applicationId/status", requireAuth, requireRole("recruiter"), updateApplicationStatus);
+router.post("/applications/:applicationId/analyze", requireAuth, requireRole("recruiter"), analyzeApplicationResume);
+
 export default router;

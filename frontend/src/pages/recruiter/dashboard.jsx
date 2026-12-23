@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useState, useCallback, useRef } from "react";
 import { useRouter } from "next/router";
 import { useDispatch } from "react-redux";
 import axios from "axios";
@@ -7,6 +7,10 @@ import { reset } from "@/config/redux/reducer/AuthReducer";
 import styles from "./recruiterDashboard.module.css";
 
 const API_BASE = "http://localhost:9090";
+
+const getAuthConfig = (authToken) => ({
+  headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
+});
 
 const getStatusBadgeStyle = (status) => {
   if (status === "Shortlisted") {
@@ -18,17 +22,29 @@ const getStatusBadgeStyle = (status) => {
   return { background: "#f1f5f9", color: "#475569" };
 };
 
+const getScoreBadgeStyle = (score) => {
+  if (score >= 75) return { background: "#dcfce7", color: "#15803d" };
+  if (score >= 45) return { background: "#fef3c7", color: "#92400e" };
+  return { background: "#fee2e2", color: "#b91c1c" };
+};
+
 export default function RecruiterDashboard() {
   const router = useRouter();
   const dispatch = useDispatch();
+
+  const initializedRef = useRef(false);
+  const redirectingRef = useRef(false);
 
   const [user, setUser] = useState(null);
   const [token, setToken] = useState("");
   const [jobs, setJobs] = useState([]);
   const [applicantsByJob, setApplicantsByJob] = useState({});
+  const [sortByScoreByJob, setSortByScoreByJob] = useState({});
   const [expandedJobId, setExpandedJobId] = useState(null);
+  const [expandedDescByJob, setExpandedDescByJob] = useState({});
   const [updatingAppId, setUpdatingAppId] = useState(null);
   const [updatingStatusAppId, setUpdatingStatusAppId] = useState(null);
+  const [analyzingAppId, setAnalyzingAppId] = useState(null);
 
   const [loadingJobs, setLoadingJobs] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -46,39 +62,60 @@ export default function RecruiterDashboard() {
     description: "",
   });
 
-  const fetchRecruiterData = useCallback(async (authToken) => {
-    if (!authToken) return;
-    setLoadingJobs(true);
-    try {
-      const [jobsRes, appsRes] = await Promise.all([
-        axios.get(`${API_BASE}/jobs/recruiter`, {
-          params: { token: authToken },
-        }),
-        axios.get(`${API_BASE}/applications/recruiter`, {
-          params: { token: authToken },
-        }),
-      ]);
-
-      setJobs(jobsRes.data?.jobs || []);
-      setApplicantsByJob(appsRes.data?.groupedByJob || {});
-    } catch (err) {
-      console.error("Failed to fetch recruiter data:", err);
-    } finally {
-      setLoadingJobs(false);
+  const handleUnauthorized = useCallback(() => {
+    dispatch(reset());
+    if (!redirectingRef.current && router.pathname !== "/login") {
+      redirectingRef.current = true;
+      router.replace("/login");
     }
-  }, []);
+  }, [dispatch, router]);
+
+  const fetchRecruiterData = useCallback(
+    async (authToken) => {
+      if (!authToken) return;
+      setLoadingJobs(true);
+      try {
+        const config = getAuthConfig(authToken);
+        const [jobsRes, appsRes] = await Promise.all([
+          axios.get(`${API_BASE}/jobs/recruiter`, config),
+          axios.get(`${API_BASE}/applications/recruiter`, config),
+        ]);
+
+        setJobs(jobsRes.data?.jobs || []);
+        setApplicantsByJob(appsRes.data?.groupedByJob || {});
+      } catch (err) {
+        if (err?.response?.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        console.error("Failed to fetch recruiter data:", err);
+      } finally {
+        setLoadingJobs(false);
+      }
+    },
+    [handleUnauthorized]
+  );
 
   useEffect(() => {
+    if (!router.isReady || initializedRef.current) return;
+    initializedRef.current = true;
+
     const savedToken = localStorage.getItem("token");
     const role = localStorage.getItem("role");
 
     if (!savedToken) {
-      router.replace("/login");
+      if (!redirectingRef.current && router.pathname !== "/login") {
+        redirectingRef.current = true;
+        router.replace("/login");
+      }
       return;
     }
 
     if (role && role !== "recruiter") {
-      router.replace("/dashboard");
+      if (!redirectingRef.current && router.pathname !== "/dashboard") {
+        redirectingRef.current = true;
+        router.replace("/dashboard");
+      }
       return;
     }
 
@@ -95,11 +132,14 @@ export default function RecruiterDashboard() {
     }
 
     fetchRecruiterData(savedToken);
-  }, [router, fetchRecruiterData]);
+  }, [router.isReady, router, fetchRecruiterData]);
 
   const handleLogout = () => {
     dispatch(reset());
-    router.replace("/login");
+    if (!redirectingRef.current) {
+      redirectingRef.current = true;
+      router.replace("/login");
+    }
   };
 
   const handleChange = (e) => {
@@ -110,7 +150,11 @@ export default function RecruiterDashboard() {
 
   const handleCreateJob = async (e) => {
     e.preventDefault();
-    if (!formData.title.trim() || !formData.company.trim() || !formData.description.trim()) {
+    if (
+      !formData.title.trim() ||
+      !formData.company.trim() ||
+      !formData.description.trim()
+    ) {
       setFeedback({
         type: "error",
         text: "Role title, company, and description are required.",
@@ -122,12 +166,15 @@ export default function RecruiterDashboard() {
     setFeedback({ type: "", text: "" });
 
     try {
-      const res = await axios.post(`${API_BASE}/jobs/create`, {
-        token,
-        ...formData,
-        location: formData.location.trim() || "Remote",
-        batchEligibility: formData.batchEligibility.trim() || "2026, 2027",
-      });
+      const res = await axios.post(
+        `${API_BASE}/jobs/create`,
+        {
+          ...formData,
+          location: formData.location.trim() || "Remote",
+          batchEligibility: formData.batchEligibility.trim() || "2026, 2027",
+        },
+        getAuthConfig(token)
+      );
 
       setJobs((prev) => [res.data.job, ...prev]);
       setFeedback({ type: "success", text: "Job published." });
@@ -141,6 +188,10 @@ export default function RecruiterDashboard() {
         description: "",
       }));
     } catch (err) {
+      if (err?.response?.status === 401) {
+        handleUnauthorized();
+        return;
+      }
       setFeedback({
         type: "error",
         text: err.response?.data?.message || "Could not post job.",
@@ -152,14 +203,21 @@ export default function RecruiterDashboard() {
 
   const handleDeleteJob = async (jobId) => {
     try {
-      await axios.delete(`${API_BASE}/jobs/${jobId}`, {
-        params: { token },
-      });
+      await axios.delete(`${API_BASE}/jobs/${jobId}`, getAuthConfig(token));
       setJobs((prev) => prev.filter((job) => job._id !== jobId));
+      setApplicantsByJob((prev) => {
+        const next = { ...prev };
+        delete next[jobId];
+        return next;
+      });
       if (expandedJobId === jobId) {
         setExpandedJobId(null);
       }
     } catch (err) {
+      if (err?.response?.status === 401) {
+        handleUnauthorized();
+        return;
+      }
       setFeedback({
         type: "error",
         text: err.response?.data?.message || "Failed to delete job.",
@@ -171,9 +229,11 @@ export default function RecruiterDashboard() {
     if (!token || !applicationId) return;
     setUpdatingAppId(applicationId);
     try {
-      await axios.patch(`${API_BASE}/applications/${applicationId}/read`, {
-        token,
-      });
+      await axios.patch(
+        `${API_BASE}/applications/${applicationId}/read`,
+        {},
+        getAuthConfig(token)
+      );
 
       setApplicantsByJob((prev) => ({
         ...prev,
@@ -182,6 +242,10 @@ export default function RecruiterDashboard() {
         ),
       }));
     } catch (err) {
+      if (err?.response?.status === 401) {
+        handleUnauthorized();
+        return;
+      }
       console.error("Failed to mark as read:", err);
     } finally {
       setUpdatingAppId(null);
@@ -194,7 +258,8 @@ export default function RecruiterDashboard() {
     try {
       const res = await axios.patch(
         `${API_BASE}/applications/${applicationId}/status`,
-        { token, status: nextStatus }
+        { status: nextStatus },
+        getAuthConfig(token)
       );
       const updatedApp = res.data?.application;
 
@@ -211,9 +276,44 @@ export default function RecruiterDashboard() {
         ),
       }));
     } catch (err) {
+      if (err?.response?.status === 401) {
+        handleUnauthorized();
+        return;
+      }
       console.error("Failed to update application status:", err);
     } finally {
       setUpdatingStatusAppId(null);
+    }
+  };
+
+  const handleAnalyzeResume = async (jobId, applicationId) => {
+    if (!token || !applicationId) return;
+    setAnalyzingAppId(applicationId);
+    try {
+      const res = await axios.post(
+        `${API_BASE}/applications/${applicationId}/analyze`,
+        {},
+        getAuthConfig(token)
+      );
+      const updatedAnalysis = res.data?.analysis;
+
+      setApplicantsByJob((prev) => ({
+        ...prev,
+        [jobId]: (prev[jobId] || []).map((app) =>
+          app._id === applicationId ? { ...app, analysis: updatedAnalysis } : app
+        ),
+      }));
+    } catch (err) {
+      if (err?.response?.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      setFeedback({
+        type: "error",
+        text: err.response?.data?.message || "Failed to analyze resume.",
+      });
+    } finally {
+      setAnalyzingAppId(null);
     }
   };
 
@@ -248,7 +348,11 @@ export default function RecruiterDashboard() {
             >
               View Jobs & Applicants ({totalUnread} Unread)
             </button>
-            <button type="button" onClick={handleLogout} className={styles.logoutBtn}>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className={styles.logoutBtn}
+            >
               Logout
             </button>
           </div>
@@ -360,7 +464,11 @@ export default function RecruiterDashboard() {
             </div>
 
             <div style={{ marginTop: "1rem" }}>
-              <button type="submit" disabled={submitting} className={styles.primaryBtn}>
+              <button
+                type="submit"
+                disabled={submitting}
+                className={styles.primaryBtn}
+              >
                 {submitting ? "Publishing..." : "Publish Job"}
               </button>
             </div>
@@ -376,7 +484,9 @@ export default function RecruiterDashboard() {
           ) : (
             <div className={styles.jobList}>
               {jobs.map((job) => {
-                const initials = (job.company || "CL").slice(0, 2).toUpperCase();
+                const initials = (job.company || "CL")
+                  .slice(0, 2)
+                  .toUpperCase();
                 const numericPay = Number(
                   String(job.stipendOrSalary || "").replace(/[^\d]/g, "")
                 );
@@ -385,9 +495,24 @@ export default function RecruiterDashboard() {
                     ? `₹${numericPay.toLocaleString("en-IN")}`
                     : job.stipendOrSalary;
 
-                const jobApplicants = applicantsByJob[job._id] || [];
-                const jobUnreadCount = jobApplicants.filter((a) => !a.isRead).length;
+                const rawApplicants = applicantsByJob[job._id] || [];
+                const sortByScore = Boolean(sortByScoreByJob[job._id]);
+                const jobApplicants = sortByScore
+                  ? [...rawApplicants].sort(
+                      (a, b) =>
+                        (b.analysis?.matchScore ?? -1) -
+                        (a.analysis?.matchScore ?? -1)
+                    )
+                  : rawApplicants;
+                const jobUnreadCount = rawApplicants.filter(
+                  (a) => !a.isRead
+                ).length;
                 const isExpanded = expandedJobId === job._id;
+
+                const descText = String(job.description || "").trim();
+                const isDescExpanded = Boolean(expandedDescByJob[job._id]);
+                const isDescLong =
+                  descText.length > 190 || descText.split(/\r?\n/).length > 3;
 
                 return (
                   <div key={job._id} className={styles.jobCard}>
@@ -398,7 +523,9 @@ export default function RecruiterDashboard() {
                         <h3 className={styles.jobTitle}>{job.title}</h3>
                         <p className={styles.jobCompanyLine}>
                           {job.company} •{" "}
-                          <span style={{ textTransform: "capitalize" }}>{job.location}</span>
+                          <span style={{ textTransform: "capitalize" }}>
+                            {job.location}
+                          </span>
                         </p>
 
                         <div className={styles.jobMetaRow}>
@@ -407,18 +534,25 @@ export default function RecruiterDashboard() {
                             {job.experienceLevel || "Fresher (0–1 Yrs)"}
                           </span>
                           {job.batchEligibility && (
-                            <span className={styles.metaPill}>Batch: {job.batchEligibility}</span>
+                            <span className={styles.metaPill}>
+                              Batch: {job.batchEligibility}
+                            </span>
                           )}
                         </div>
 
-                        {formattedPay && <div className={styles.salaryText}>{formattedPay}</div>}
+                        {formattedPay && (
+                          <div className={styles.salaryText}>{formattedPay}</div>
+                        )}
 
                         {job.requiredSkills?.length > 0 && (
                           <div className={styles.skillsBlock}>
                             <span className={styles.skillsLabel}>Skills</span>
                             <div className={styles.skillsRow}>
                               {job.requiredSkills.map((skill, idx) => (
-                                <span key={idx} className={styles.skillChip}>
+                                <span
+                                  key={`${skill}-${idx}`}
+                                  className={styles.skillChip}
+                                >
                                   {skill}
                                 </span>
                               ))}
@@ -426,7 +560,33 @@ export default function RecruiterDashboard() {
                           </div>
                         )}
 
-                        <p className={styles.jobDesc}>{job.description}</p>
+                        {descText && (
+                          <div className={styles.jobDescWrap}>
+                            <div
+                              className={`${styles.jobDesc} ${
+                                !isDescExpanded && isDescLong
+                                  ? styles.jobDescClamped
+                                  : ""
+                              }`}
+                            >
+                              {job.description}
+                            </div>
+                            {isDescLong && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedDescByJob((prev) => ({
+                                    ...prev,
+                                    [job._id]: !prev[job._id],
+                                  }))
+                                }
+                                className={styles.seeMoreBtn}
+                              >
+                                {isDescExpanded ? "Show less" : "See more"}
+                              </button>
+                            )}
+                          </div>
+                        )}
 
                         {isExpanded && (
                           <div
@@ -436,23 +596,74 @@ export default function RecruiterDashboard() {
                               borderTop: "1px solid #e2e8f0",
                             }}
                           >
-                            <p
+                            <div
                               style={{
-                                margin: "0 0 0.6rem",
-                                fontSize: "0.9rem",
-                                fontWeight: 700,
-                                color: "#0f172a",
+                                display: "flex",
+                                justifyContent: "space-between",
+                                alignItems: "center",
+                                gap: "0.5rem",
+                                flexWrap: "wrap",
+                                marginBottom: "0.6rem",
                               }}
                             >
-                              Applicants ({jobApplicants.length})
-                            </p>
+                              <p
+                                style={{
+                                  margin: 0,
+                                  fontSize: "0.9rem",
+                                  fontWeight: 700,
+                                  color: "#0f172a",
+                                }}
+                              >
+                                Applicants ({rawApplicants.length})
+                              </p>
+
+                              {rawApplicants.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSortByScoreByJob((prev) => ({
+                                      ...prev,
+                                      [job._id]: !prev[job._id],
+                                    }))
+                                  }
+                                  style={{
+                                    padding: "4px 10px",
+                                    borderRadius: "7px",
+                                    border: "1px solid #cbd5e1",
+                                    background: sortByScore
+                                      ? "#e0f2fe"
+                                      : "#ffffff",
+                                    color: "#0f172a",
+                                    fontSize: "0.78rem",
+                                    fontWeight: 600,
+                                    cursor: "pointer",
+                                  }}
+                                >
+                                  {sortByScore
+                                    ? "Sorted: Highest Match"
+                                    : "Sort by Match Score"}
+                                </button>
+                              )}
+                            </div>
 
                             {jobApplicants.length === 0 ? (
-                              <p style={{ margin: 0, fontSize: "0.85rem", color: "#64748b" }}>
+                              <p
+                                style={{
+                                  margin: 0,
+                                  fontSize: "0.85rem",
+                                  color: "#64748b",
+                                }}
+                              >
                                 No applicants yet.
                               </p>
                             ) : (
-                              <div style={{ display: "flex", flexDirection: "column", gap: "0.6rem" }}>
+                              <div
+                                style={{
+                                  display: "flex",
+                                  flexDirection: "column",
+                                  gap: "0.6rem",
+                                }}
+                              >
                                 {jobApplicants.map((app) => {
                                   const applicant = app.applicantId || {};
                                   const isUnread = !app.isRead;
@@ -461,6 +672,7 @@ export default function RecruiterDashboard() {
                                   const isBusy =
                                     updatingAppId === app._id ||
                                     updatingStatusAppId === app._id;
+                                  const isAnalyzing = analyzingAppId === app._id;
                                   const resumeHref = app.resumeUrl
                                     ? app.resumeUrl.startsWith("/uploads")
                                       ? `${API_BASE}${app.resumeUrl}`
@@ -468,6 +680,13 @@ export default function RecruiterDashboard() {
                                     : applicant.username
                                     ? `/resume-preview/${applicant.username}`
                                     : "";
+                                  const analysis = app.analysis;
+                                  const hasScore =
+                                    analysis?.matchScore !== null &&
+                                    analysis?.matchScore !== undefined;
+                                  const scoreStyle = hasScore
+                                    ? getScoreBadgeStyle(analysis.matchScore)
+                                    : null;
 
                                   return (
                                     <div
@@ -475,7 +694,9 @@ export default function RecruiterDashboard() {
                                       style={{
                                         padding: "0.8rem 0.95rem",
                                         borderRadius: "10px",
-                                        background: isUnread ? "#f0f7ff" : "#f8fafc",
+                                        background: isUnread
+                                          ? "#f0f7ff"
+                                          : "#f8fafc",
                                         border: isUnread
                                           ? "1px solid #93c5fd"
                                           : "1px solid #e2e8f0",
@@ -498,11 +719,23 @@ export default function RecruiterDashboard() {
                                             flexWrap: "wrap",
                                           }}
                                         >
-                                          <strong style={{ fontSize: "0.94rem", color: "#0f172a" }}>
-                                            {applicant.name || applicant.username || "Student"}
+                                          <strong
+                                            style={{
+                                              fontSize: "0.94rem",
+                                              color: "#0f172a",
+                                            }}
+                                          >
+                                            {applicant.name ||
+                                              applicant.username ||
+                                              "Student"}
                                           </strong>
                                           {applicant.username && (
-                                            <span style={{ fontSize: "0.82rem", color: "#64748b" }}>
+                                            <span
+                                              style={{
+                                                fontSize: "0.82rem",
+                                                color: "#64748b",
+                                              }}
+                                            >
                                               @{applicant.username}
                                             </span>
                                           )}
@@ -524,12 +757,30 @@ export default function RecruiterDashboard() {
                                               borderRadius: "999px",
                                               fontSize: "0.72rem",
                                               fontWeight: 700,
-                                              background: isUnread ? "#dbeafe" : "#e2e8f0",
-                                              color: isUnread ? "#0a66c2" : "#475569",
+                                              background: isUnread
+                                                ? "#dbeafe"
+                                                : "#e2e8f0",
+                                              color: isUnread
+                                                ? "#0a66c2"
+                                                : "#475569",
                                             }}
                                           >
                                             {isUnread ? "Unread" : "Read"}
                                           </span>
+                                          {hasScore && (
+                                            <span
+                                              style={{
+                                                padding: "2px 8px",
+                                                borderRadius: "999px",
+                                                fontSize: "0.72rem",
+                                                fontWeight: 700,
+                                                background: scoreStyle.background,
+                                                color: scoreStyle.color,
+                                              }}
+                                            >
+                                              {analysis.matchScore}% Match
+                                            </span>
+                                          )}
                                         </div>
 
                                         <div
@@ -554,29 +805,74 @@ export default function RecruiterDashboard() {
                                                 fontSize: "0.8rem",
                                                 fontWeight: 600,
                                                 textDecoration: "none",
+                                                whiteSpace: "nowrap",
                                               }}
                                             >
                                               {app.resumeUrl
-                                                ? `View Resume (${app.resumeName || "Attached"})`
+                                                ? `View Resume (${
+                                                    app.resumeName || "Attached"
+                                                  })`
                                                 : "View Profile Resume"}
                                             </a>
                                           )}
 
+                                          {app.resumeUrl && (
+                                            <button
+                                              type="button"
+                                              disabled={isAnalyzing || isBusy}
+                                              onClick={() =>
+                                                handleAnalyzeResume(
+                                                  job._id,
+                                                  app._id
+                                                )
+                                              }
+                                              style={{
+                                                padding: "6px 11px",
+                                                borderRadius: "7px",
+                                                border: "1px solid #1d4ed8",
+                                                background: "#eff6ff",
+                                                color: "#1d4ed8",
+                                                fontSize: "0.8rem",
+                                                fontWeight: 600,
+                                                whiteSpace: "nowrap",
+                                                cursor:
+                                                  isAnalyzing || isBusy
+                                                    ? "default"
+                                                    : "pointer",
+                                              }}
+                                            >
+                                              {isAnalyzing
+                                                ? "Analyzing..."
+                                                : analysis?.analyzedAt
+                                                ? "Re-analyze"
+                                                : "Analyze Resume"}
+                                            </button>
+                                          )}
+
                                           <button
                                             type="button"
-                                            disabled={isBusy || appStatus === "Shortlisted"}
+                                            disabled={
+                                              isBusy || appStatus === "Shortlisted"
+                                            }
                                             onClick={() =>
-                                              handleStatusChange(job._id, app._id, "Shortlisted")
+                                              handleStatusChange(
+                                                job._id,
+                                                app._id,
+                                                "Shortlisted"
+                                              )
                                             }
                                             style={{
                                               padding: "6px 11px",
                                               borderRadius: "7px",
                                               border: "1px solid #15803d",
                                               background:
-                                                appStatus === "Shortlisted" ? "#dcfce7" : "#ffffff",
+                                                appStatus === "Shortlisted"
+                                                  ? "#dcfce7"
+                                                  : "#ffffff",
                                               color: "#15803d",
                                               fontSize: "0.8rem",
                                               fontWeight: 600,
+                                              whiteSpace: "nowrap",
                                               cursor:
                                                 isBusy || appStatus === "Shortlisted"
                                                   ? "default"
@@ -590,33 +886,46 @@ export default function RecruiterDashboard() {
 
                                           <button
                                             type="button"
-                                            disabled={isBusy || appStatus === "Rejected"}
+                                            disabled={
+                                              isBusy || appStatus === "Rejected"
+                                            }
                                             onClick={() =>
-                                              handleStatusChange(job._id, app._id, "Rejected")
+                                              handleStatusChange(
+                                                job._id,
+                                                app._id,
+                                                "Rejected"
+                                              )
                                             }
                                             style={{
                                               padding: "6px 11px",
                                               borderRadius: "7px",
                                               border: "1px solid #b91c1c",
                                               background:
-                                                appStatus === "Rejected" ? "#fee2e2" : "#ffffff",
+                                                appStatus === "Rejected"
+                                                  ? "#fee2e2"
+                                                  : "#ffffff",
                                               color: "#b91c1c",
                                               fontSize: "0.8rem",
                                               fontWeight: 600,
+                                              whiteSpace: "nowrap",
                                               cursor:
                                                 isBusy || appStatus === "Rejected"
                                                   ? "default"
                                                   : "pointer",
                                             }}
                                           >
-                                            {appStatus === "Rejected" ? "Rejected" : "Reject"}
+                                            {appStatus === "Rejected"
+                                              ? "Rejected"
+                                              : "Reject"}
                                           </button>
 
                                           {isUnread && (
                                             <button
                                               type="button"
                                               disabled={isBusy}
-                                              onClick={() => handleMarkAsRead(job._id, app._id)}
+                                              onClick={() =>
+                                                handleMarkAsRead(job._id, app._id)
+                                              }
                                               style={{
                                                 padding: "6px 12px",
                                                 borderRadius: "7px",
@@ -625,7 +934,10 @@ export default function RecruiterDashboard() {
                                                 color: "#ffffff",
                                                 fontSize: "0.8rem",
                                                 fontWeight: 600,
-                                                cursor: "pointer",
+                                                whiteSpace: "nowrap",
+                                                cursor: isBusy
+                                                  ? "default"
+                                                  : "pointer",
                                               }}
                                             >
                                               {updatingAppId === app._id
@@ -659,6 +971,89 @@ export default function RecruiterDashboard() {
                                           <strong>Note:</strong> {app.coverNote}
                                         </p>
                                       )}
+
+                                      {hasScore && (
+                                        <div
+                                          style={{
+                                            marginTop: "0.55rem",
+                                            padding: "0.55rem 0.7rem",
+                                            borderRadius: "8px",
+                                            background: "#ffffff",
+                                            border: "1px solid #e2e8f0",
+                                            fontSize: "0.8rem",
+                                          }}
+                                        >
+                                          <div
+                                            style={{
+                                              display: "flex",
+                                              gap: "0.65rem",
+                                              flexWrap: "wrap",
+                                              color: "#0f172a",
+                                            }}
+                                          >
+                                            <strong>
+                                              Score: {analysis.matchScore}%
+                                            </strong>
+                                            <span>
+                                              {analysis.hasLinks ||
+                                              (analysis.hasGithub &&
+                                                analysis.hasLinkedin)
+                                                ? "GitHub/LinkedIn found"
+                                                : analysis.hasGithub
+                                                ? "GitHub found (No LinkedIn)"
+                                                : analysis.hasLinkedin
+                                                ? "LinkedIn found (No GitHub)"
+                                                : "No GitHub/LinkedIn link"}
+                                            </span>
+                                            {(
+                                              analysis.foundSections ||
+                                              analysis.sections
+                                            )?.length > 0 && (
+                                              <span style={{ color: "#475569" }}>
+                                                Sections:{" "}
+                                                {(
+                                                  analysis.foundSections ||
+                                                  analysis.sections
+                                                ).join(", ")}
+                                              </span>
+                                            )}
+                                          </div>
+                                          {analysis.matchedSkills?.length >
+                                            0 && (
+                                            <div
+                                              style={{
+                                                marginTop: "0.3rem",
+                                                color: "#15803d",
+                                              }}
+                                            >
+                                              <strong>Matched:</strong>{" "}
+                                              {analysis.matchedSkills.join(", ")}
+                                            </div>
+                                          )}
+                                          {analysis.missingSkills?.length >
+                                            0 && (
+                                            <div
+                                              style={{
+                                                marginTop: "0.2rem",
+                                                color: "#b91c1c",
+                                              }}
+                                            >
+                                              <strong>Missing:</strong>{" "}
+                                              {analysis.missingSkills.join(", ")}
+                                            </div>
+                                          )}
+                                          {analysis.note && (
+                                            <div
+                                              style={{
+                                                marginTop: "0.2rem",
+                                                color: "#64748b",
+                                              }}
+                                            >
+                                              {analysis.note}
+                                            </div>
+                                          )}
+                                        </div>
+                                      )}
                                     </div>
                                   );
                                 })}
@@ -673,14 +1068,18 @@ export default function RecruiterDashboard() {
                       <button
                         type="button"
                         onClick={() =>
-                          setExpandedJobId((prev) => (prev === job._id ? null : job._id))
+                          setExpandedJobId((prev) =>
+                            prev === job._id ? null : job._id
+                          )
                         }
                         className={styles.logoutBtn}
                       >
                         {isExpanded
                           ? "Hide Applicants"
-                          : `Applicants (${jobApplicants.length})`}
-                        {jobUnreadCount > 0 ? ` • ${jobUnreadCount} Unread` : ""}
+                          : `Applicants (${rawApplicants.length})`}
+                        {jobUnreadCount > 0
+                          ? ` • ${jobUnreadCount} Unread`
+                          : ""}
                       </button>
                       <button
                         type="button"

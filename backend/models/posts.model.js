@@ -5,10 +5,11 @@ const PostSchema = new mongoose.Schema(
     userId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
+      required: true,
     },
     body: {
       type: String,
-      required: true,
+      default: "",
     },
     likes: [
       {
@@ -20,6 +21,10 @@ const PostSchema = new mongoose.Schema(
       type: String,
       default: "",
     },
+    mediaList: {
+      type: [String],
+      default: [],
+    },
     active: {
       type: Boolean,
       default: true,
@@ -29,14 +34,13 @@ const PostSchema = new mongoose.Schema(
       default: "",
     },
   },
-  { 
+  {
     timestamps: true,
     toJSON: { virtuals: true },
-    toObject: { virtuals: true }
+    toObject: { virtuals: true },
   }
 );
 
-// Virtual field linking comments by postId and returning the count
 PostSchema.virtual("comments", {
   ref: "comment",
   localField: "_id",

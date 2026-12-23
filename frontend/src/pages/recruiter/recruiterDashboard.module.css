@@ -1,20 +1,34 @@
+/* =========================================
+   MAIN CONTAINER
+========================================= */
+
 .container {
-  max-width: 1040px;
-  margin: 2rem auto;
-  padding: 0 1.5rem 3rem;
+  width: 100%;
+  max-width: 1200px;
+  margin: 1.5rem auto 2.5rem;
+  padding: 0 24px 3rem;
+  box-sizing: border-box;
 }
+
+/* =========================================
+   HEADER
+========================================= */
 
 .header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 1rem;
+  gap: 1.5rem;
   flex-wrap: wrap;
   padding: 1.5rem 1.75rem;
-  background: linear-gradient(135deg, #ffffff 0%, #f8fafc 100%);
+  background: linear-gradient(135deg, #ffffff 0%, #f8fbff 100%);
   border: 1px solid #e2e8f0;
-  border-radius: 14px;
-  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.04);
+  border-radius: 16px;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.04);
+}
+
+.headerContent {
+  min-width: 0;
 }
 
 .headerMeta {
@@ -22,16 +36,16 @@
   align-items: center;
   gap: 0.6rem;
   flex-wrap: wrap;
-  margin-bottom: 0.35rem;
+  margin-bottom: 0.4rem;
 }
 
 .roleBadge {
   display: inline-flex;
   align-items: center;
-  padding: 3px 10px;
+  padding: 4px 12px;
   border-radius: 999px;
-  font-size: 0.75rem;
-  font-weight: 600;
+  font-size: 0.76rem;
+  font-weight: 700;
   letter-spacing: 0.02em;
   color: #0a66c2;
   background: #e8f2fc;
@@ -40,146 +54,254 @@
 
 .title {
   margin: 0;
-  font-size: 1.75rem;
-  font-weight: 700;
-  letter-spacing: -0.02em;
+  font-size: 1.8rem;
+  font-weight: 800;
+  letter-spacing: -0.025em;
   color: #0f172a;
 }
 
 .subtitle {
-  margin: 0.2rem 0 0;
+  margin: 0.3rem 0 0;
   color: #64748b;
-  font-size: 0.95rem;
+  font-size: 0.94rem;
   font-weight: 500;
 }
 
-.logoutBtn {
-  padding: 9px 16px;
-  border-radius: 8px;
+.headerActions {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+/* =========================================
+   BUTTONS
+========================================= */
+
+.secondaryBtn {
+  padding: 9px 15px;
+  border-radius: 999px;
   border: 1px solid #cbd5e1;
   background: #ffffff;
   color: #0f172a;
-  font-size: 0.9rem;
+  font-size: 0.88rem;
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.18s ease;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
-.logoutBtn:hover {
-  background: #fef2f2;
-  border-color: #fca5a5;
-  color: #b91c1c;
-}
-
-.grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 1rem;
-  margin-top: 1.5rem;
-}
-
-.statCard {
-  padding: 1.25rem 1.4rem;
-  border: 1px solid #e2e8f0;
-  border-radius: 12px;
-  background: #ffffff;
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.03);
-}
-
-.statLabel {
-  margin: 0;
-  font-size: 0.82rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: #64748b;
-}
-
-.statValue {
-  margin: 0.45rem 0 0;
-  font-size: 1.6rem;
-  font-weight: 700;
-  color: #0f172a;
-}
-
-.card {
-  margin-top: 1.5rem;
-  padding: 1.75rem;
-  border: 1px solid #e2e8f0;
-  border-radius: 14px;
-  background: #ffffff;
-  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.04);
-}
-
-.cardTitle {
-  margin: 0 0 0.5rem;
-  font-size: 1.25rem;
-  font-weight: 700;
-  color: #0f172a;
-}
-
-.cardText {
-  margin: 0;
-  color: #475569;
-  font-size: 0.96rem;
-  line-height: 1.6;
-}
-
-.formGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-  gap: 1rem;
-  margin-top: 1rem;
-}
-
-.input,
-.select,
-.textarea {
-  width: 100%;
-  padding: 10px 12px;
-  border: 1px solid #cbd5e1;
-  border-radius: 8px;
-  font-size: 0.94rem;
-  color: #0f172a;
-  background: #ffffff;
-  outline: none;
-  box-sizing: border-box;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.input:focus,
-.select:focus,
-.textarea:focus {
+.secondaryBtn:hover {
+  background: #f0f7ff;
   border-color: #0a66c2;
-  box-shadow: 0 0 0 3px rgba(10, 102, 194, 0.12);
-}
-
-.textarea {
-  min-height: 110px;
-  resize: vertical;
+  color: #0a66c2;
 }
 
 .primaryBtn {
-  padding: 10px 18px;
+  padding: 10px 20px;
   border: none;
-  border-radius: 8px;
+  border-radius: 999px;
   background: #0a66c2;
   color: #ffffff;
-  font-size: 0.94rem;
+  font-size: 0.92rem;
   font-weight: 600;
   cursor: pointer;
-  transition: background 0.18s ease;
+  box-shadow: 0 2px 8px rgba(10, 102, 194, 0.2);
+  transition: background 0.15s ease, transform 0.12s ease;
 }
 
 .primaryBtn:hover {
   background: #004182;
 }
 
-/* LinkedIn-style Posted Job Cards */
+.primaryBtn:active {
+  transform: translateY(1px);
+}
+
+.primaryBtn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+.deleteBtn {
+  padding: 8px 15px;
+  border-radius: 999px;
+  border: 1px solid #fecaca;
+  background: #fff5f5;
+  color: #b91c1c;
+  font-size: 0.86rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.deleteBtn:hover {
+  background: #fee2e2;
+  border-color: #fca5a5;
+}
+
+/* =========================================
+   STATISTICS
+========================================= */
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1rem;
+  margin-top: 1.35rem;
+}
+
+.statCard {
+  position: relative;
+  padding: 1.25rem 1.45rem;
+  border: 1px solid #e2e8f0;
+  border-left: 4px solid #0a66c2;
+  border-radius: 14px;
+  background: #ffffff;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.03);
+  min-width: 0;
+}
+
+.grid .statCard:nth-child(2) {
+  border-left-color: #0f766e;
+}
+
+.grid .statCard:nth-child(3) {
+  border-left-color: #d97706;
+}
+
+.statLabel {
+  margin: 0;
+  font-size: 0.76rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #64748b;
+}
+
+.statValue {
+  margin: 0.45rem 0 0;
+  font-size: 1.8rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: #0f172a;
+}
+
+/* =========================================
+   COMMON CARDS
+========================================= */
+
+.card {
+  margin-top: 1.35rem;
+  padding: 1.65rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 16px;
+  background: #ffffff;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.04);
+  min-width: 0;
+}
+
+.cardTitle {
+  margin: 0 0 0.5rem;
+  font-size: 1.25rem;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: #0f172a;
+}
+
+.cardText {
+  margin: 0;
+  color: #475569;
+  font-size: 0.94rem;
+  line-height: 1.6;
+}
+
+/* =========================================
+   FEEDBACK
+========================================= */
+
+.errorMessage,
+.successMessage {
+  margin: 0.75rem 0 0;
+  padding: 0.65rem 0.9rem;
+  border-radius: 10px;
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.errorMessage {
+  color: #b91c1c;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+}
+
+.successMessage {
+  color: #15803d;
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+}
+
+/* =========================================
+   JOB FORM
+========================================= */
+
+.formGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.95rem;
+  margin-top: 1rem;
+}
+
+.formFull {
+  margin-top: 0.95rem;
+}
+
+.input,
+.select,
+.textarea {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 11px 14px;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  font-size: 0.94rem;
+  font-family: inherit;
+  color: #0f172a;
+  background: #f8fafc;
+  outline: none;
+  box-sizing: border-box;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+
+.input:focus,
+.select:focus,
+.textarea:focus {
+  background: #ffffff;
+  border-color: #0a66c2;
+  box-shadow: 0 0 0 3px rgba(10, 102, 194, 0.12);
+}
+
+.input::placeholder,
+.textarea::placeholder {
+  color: #94a3b8;
+}
+
+.textarea {
+  min-height: 145px;
+  resize: vertical;
+  line-height: 1.65;
+  white-space: pre-wrap;
+}
+
+/* =========================================
+   POSTED JOB LIST
+========================================= */
+
 .jobList {
   display: flex;
   flex-direction: column;
-  gap: 0.95rem;
+  gap: 1rem;
   margin-top: 1rem;
 }
 
@@ -187,95 +309,119 @@
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
-  gap: 1rem;
-  padding: 1.2rem 1.35rem;
+  gap: 1.1rem;
+  padding: 1.3rem 1.35rem;
   border: 1px solid #e2e8f0;
-  border-radius: 12px;
+  border-radius: 14px;
   background: #ffffff;
-  transition: border-color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+  min-width: 0;
 }
 
 .jobCard:hover {
   border-color: #93c5fd;
-  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.06);
-  transform: translateY(-1px);
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.06);
 }
 
 .jobCardLeft {
   display: flex;
   align-items: flex-start;
-  gap: 0.95rem;
+  gap: 1rem;
   min-width: 0;
   flex: 1;
 }
 
+.jobContent {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .companyBadge {
-  width: 48px;
-  height: 48px;
-  border-radius: 10px;
-  background: #eff6ff;
-  border: 1px solid #dbeafe;
+  width: 50px;
+  height: 50px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #eff6ff 0%, #dbeafe 100%);
+  border: 1px solid #bfdbfe;
   color: #0a66c2;
-  font-weight: 700;
+  font-weight: 800;
   font-size: 1rem;
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  text-transform: uppercase;
 }
 
 .jobTitle {
   margin: 0;
-  font-size: 1.08rem;
+  font-size: 1.1rem;
   font-weight: 700;
   color: #0a66c2;
   text-transform: capitalize;
 }
 
 .jobCompanyLine {
-  margin: 0.2rem 0 0;
-  font-size: 0.92rem;
+  margin: 0.25rem 0 0;
+  font-size: 0.9rem;
   font-weight: 500;
-  color: #1e293b;
+  color: #334155;
+  overflow-wrap: anywhere;
 }
 
 .jobMetaRow {
   display: flex;
   flex-wrap: wrap;
   gap: 0.45rem;
-  margin-top: 0.6rem;
+  margin-top: 0.65rem;
 }
 
 .metaPill {
   display: inline-flex;
   align-items: center;
-  padding: 3px 9px;
-  border-radius: 6px;
-  font-size: 0.78rem;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.77rem;
   font-weight: 600;
   color: #334155;
   background: #f1f5f9;
+  border: 1px solid #e2e8f0;
 }
 
 .salaryText {
-  margin-top: 0.65rem;
-  font-size: 0.92rem;
+  margin-top: 0.7rem;
+  font-size: 0.95rem;
   font-weight: 700;
   color: #0f766e;
+}
+
+/* =========================================
+   SKILLS
+========================================= */
+
+.skillsBlock {
+  margin-top: 0.75rem;
+}
+
+.skillsLabel {
+  display: block;
+  margin-bottom: 0.35rem;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #64748b;
 }
 
 .skillsRow {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.45rem;
-  margin-top: 0.65rem;
+  gap: 0.4rem;
 }
 
 .skillChip {
   display: inline-flex;
   align-items: center;
-  padding: 3px 10px;
+  padding: 4px 10px;
   border-radius: 999px;
   font-size: 0.76rem;
   font-weight: 600;
@@ -283,29 +429,550 @@
   background: #e8f2fc;
 }
 
-.jobDesc {
-  margin: 0.7rem 0 0;
-  font-size: 0.9rem;
-  line-height: 1.5;
-  color: #475569;
+/* =========================================
+   JOB DESCRIPTION
+========================================= */
+
+.jobDescWrap {
+  margin-top: 0.7rem;
 }
+
+.jobDesc {
+  margin: 0;
+  font-size: 0.9rem;
+  line-height: 1.7;
+  color: #475569;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+
+.jobDescClamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  max-height: 5.1em;
+}
+
+.seeMoreBtn {
+  margin-top: 0.35rem;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: #0a66c2;
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.seeMoreBtn:hover {
+  text-decoration: underline;
+}
+
+/* =========================================
+   JOB ACTIONS
+========================================= */
 
 .jobActions {
   display: flex;
+  flex-direction: column;
+  align-items: stretch;
   gap: 0.5rem;
   flex-shrink: 0;
+  min-width: 155px;
 }
 
-.skillsBlock {
-  margin-top: 0.65rem;
+/* =========================================
+   APPLICANTS
+========================================= */
+
+.applicantsSection {
+  margin-top: 1.1rem;
+  padding-top: 1rem;
+  border-top: 1px solid #e2e8f0;
 }
 
-.skillsLabel {
-  display: block;
-  font-size: 0.75rem;
+.applicantsHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.75rem;
+}
+
+.applicantsTitle {
+  margin: 0;
+  font-size: 0.95rem;
   font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  color: #0f172a;
+}
+
+.sortBtn {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sortBtn:hover {
+  background: #eff6ff;
+  border-color: #93c5fd;
+}
+
+.noApplicants {
+  margin: 0;
+  font-size: 0.88rem;
   color: #64748b;
-  margin-bottom: 0.35rem;
+}
+
+.applicantsList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.applicantCard {
+  padding: 1rem 1.1rem;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  min-width: 0;
+}
+
+.unreadApplicant {
+  background: #f0f7ff;
+  border-color: #93c5fd;
+}
+
+.applicantTop {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.applicantInfo {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.applicantInfo strong {
+  font-size: 0.95rem;
+  color: #0f172a;
+}
+
+.username {
+  font-size: 0.82rem;
+  color: #64748b;
+  overflow-wrap: anywhere;
+}
+
+.statusBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.applicantActions {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.applicantActions button,
+.applicantActions a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 7px 12px;
+  border-radius: 8px;
+  font-size: 0.79rem;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+  font-family: inherit;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.applicantActions button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.resumeBtn {
+  border: 1px solid #0a66c2;
+  background: #ffffff;
+  color: #0a66c2;
+}
+
+.resumeBtn:hover {
+  background: #eff6ff;
+}
+
+.analyzeBtn {
+  border: 1px solid #1d4ed8;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.analyzeBtn:hover {
+  background: #dbeafe;
+}
+
+.shortlistBtn {
+  border: 1px solid #15803d;
+  background: #ffffff;
+  color: #15803d;
+}
+
+.shortlistBtn:hover {
+  background: #f0fdf4;
+}
+
+.rejectBtn {
+  border: 1px solid #b91c1c;
+  background: #ffffff;
+  color: #b91c1c;
+}
+
+.rejectBtn:hover {
+  background: #fef2f2;
+}
+
+.markReadBtn {
+  border: 1px solid #0a66c2;
+  background: #0a66c2;
+  color: #ffffff;
+}
+
+.markReadBtn:hover {
+  background: #004182;
+}
+
+.applicantEmail {
+  margin: 0.35rem 0 0;
+  font-size: 0.83rem;
+  color: #334155;
+  overflow-wrap: anywhere;
+}
+
+.coverNote {
+  margin: 0.5rem 0 0;
+  font-size: 0.87rem;
+  color: #1e293b;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+/* =========================================
+   RESUME ANALYSIS
+========================================= */
+
+.analysisBox {
+  margin-top: 0.7rem;
+  padding: 0.8rem 0.9rem;
+  border-radius: 10px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  font-size: 0.82rem;
+  overflow-wrap: anywhere;
+}
+
+.analysisHeader {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  flex-wrap: wrap;
+  color: #0f172a;
+}
+
+.matchedSkills {
+  margin: 0.4rem 0 0;
+  color: #15803d;
+}
+
+.missingSkills {
+  margin: 0.3rem 0 0;
+  color: #b91c1c;
+}
+
+.analysisNote {
+  margin: 0.3rem 0 0;
+  color: #64748b;
+}
+
+/* =========================================
+   TABLET RESPONSIVE
+========================================= */
+
+@media (max-width: 1024px) {
+  .container {
+    max-width: 100%;
+    padding-left: 20px;
+    padding-right: 20px;
+  }
+
+  .header {
+    padding: 1.3rem;
+  }
+
+  .title {
+    font-size: 1.6rem;
+  }
+
+  .grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .formGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* =========================================
+   SMALL TABLETS
+========================================= */
+
+@media (max-width: 768px) {
+  .container {
+    margin: 1rem auto;
+    padding: 0 16px 2rem;
+  }
+
+  .header {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1rem;
+  }
+
+  .headerContent,
+  .headerActions {
+    width: 100%;
+  }
+
+  .headerActions {
+    justify-content: flex-start;
+  }
+
+  .title {
+    font-size: 1.5rem;
+  }
+
+  .jobCard {
+    flex-direction: column;
+  }
+
+  .jobCardLeft {
+    width: 100%;
+  }
+
+  .jobActions {
+    flex-direction: row;
+    width: 100%;
+    min-width: 0;
+    justify-content: flex-start;
+  }
+
+  .card {
+    padding: 1.3rem;
+  }
+
+  .applicantTop {
+    flex-direction: column;
+  }
+
+  .applicantActions {
+    width: 100%;
+  }
+}
+
+/* =========================================
+   MOBILE RESPONSIVE
+========================================= */
+
+@media (max-width: 480px) {
+  .container {
+    margin: 0.75rem auto;
+    padding: 0 12px 2rem;
+  }
+
+  .header {
+    padding: 1rem;
+    border-radius: 12px;
+  }
+
+  .title {
+    font-size: 1.35rem;
+    line-height: 1.4;
+  }
+
+  .subtitle {
+    font-size: 0.84rem;
+  }
+
+  .headerActions {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .headerActions button {
+    width: 100%;
+  }
+
+  .grid {
+    grid-template-columns: 1fr;
+    gap: 0.75rem;
+    margin-top: 1rem;
+  }
+
+  .statCard {
+    padding: 1rem;
+  }
+
+  .statValue {
+    font-size: 1.45rem;
+  }
+
+  .card {
+    margin-top: 1rem;
+    padding: 1rem;
+    border-radius: 12px;
+  }
+
+  .cardTitle {
+    font-size: 1.15rem;
+  }
+
+  .formGrid {
+    grid-template-columns: 1fr;
+    gap: 0.75rem;
+  }
+
+  .input,
+  .select,
+  .textarea {
+    font-size: 0.9rem;
+    padding: 11px;
+  }
+
+  .textarea {
+    min-height: 160px;
+  }
+
+  .primaryBtn {
+    width: 100%;
+  }
+
+  .jobCard {
+    padding: 1rem;
+    gap: 1rem;
+  }
+
+  .jobCardLeft {
+    flex-direction: column;
+    gap: 0.7rem;
+  }
+
+  .companyBadge {
+    width: 42px;
+    height: 42px;
+  }
+
+  .jobTitle {
+    font-size: 1rem;
+  }
+
+  .jobCompanyLine {
+    font-size: 0.85rem;
+  }
+
+  .metaPill {
+    font-size: 0.72rem;
+  }
+
+  .jobDesc {
+    font-size: 0.86rem;
+    line-height: 1.7;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .jobActions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .jobActions button {
+    width: 100%;
+  }
+
+  .applicantCard {
+    padding: 0.8rem;
+  }
+
+  .applicantActions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem;
+  }
+
+  .applicantActions button,
+  .applicantActions a {
+    width: 100%;
+    box-sizing: border-box;
+    text-align: center;
+    padding: 8px 5px;
+    font-size: 0.72rem;
+  }
+
+  .applicantsHeader {
+    align-items: flex-start;
+  }
+}
+
+/* =========================================
+   VERY SMALL PHONES
+========================================= */
+
+@media (max-width: 360px) {
+  .container {
+    padding-left: 9px;
+    padding-right: 9px;
+  }
+
+  .header {
+    padding: 0.85rem;
+  }
+
+  .title {
+    font-size: 1.2rem;
+  }
+
+  .card {
+    padding: 0.85rem;
+  }
+
+  .secondaryBtn {
+    padding: 8px 10px;
+    font-size: 0.76rem;
+  }
+
+  .applicantActions {
+    grid-template-columns: 1fr;
+  }
 }

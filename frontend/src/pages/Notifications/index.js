@@ -1,10 +1,9 @@
 import React, { useEffect, useState, useCallback, useMemo } from "react";
 import { useRouter } from "next/router";
-import axios from "axios";
+import { clientServer } from "@/config";
 import UserLayout from "@/layout/UserLayout";
 import styles from "./index.module.css";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:9090";
 const TABS = ["All", "Unread", "Read"];
 
 function formatTimeAgo(dateString) {
@@ -27,26 +26,21 @@ export default function NotificationsPage() {
   const [markingAll, setMarkingAll] = useState(false);
 
   const loadNotifications = useCallback(async () => {
-    const token =
-      typeof window !== "undefined" ? localStorage.getItem("token") : null;
-    if (!token) {
-      setLoading(false);
-      return;
-    }
-
     setLoading(true);
     try {
-      const res = await axios.get(`${API_BASE}/notifications`, {
-        params: { token },
-      });
+      const res = await clientServer.get("/notifications");
       setNotifications(res.data?.notifications || []);
     } catch (err) {
+      if (err.response?.status === 401) {
+        router.replace("/login");
+        return;
+      }
       console.error("Failed to load notifications:", err);
       setNotifications([]);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [router]);
 
   useEffect(() => {
     loadNotifications();
@@ -64,18 +58,17 @@ export default function NotificationsPage() {
   }, [notifications, activeTab]);
 
   const handleOpenNotification = async (item) => {
-    const token = localStorage.getItem("token");
-    if (token && !item.isRead) {
+    if (!item.isRead) {
       try {
-        await axios.patch(`${API_BASE}/notifications/${item._id}/read`, null, {
-          params: { token },
-          data: { token },
-        });
+        await clientServer.patch(`/notifications/${item._id}/read`);
         setNotifications((prev) =>
           prev.map((n) => (n._id === item._id ? { ...n, isRead: true } : n))
         );
-      } catch (_) {
-        // Ignore error and still navigate
+      } catch (err) {
+        if (err.response?.status === 401) {
+          router.replace("/login");
+          return;
+        }
       }
     }
 
@@ -85,18 +78,16 @@ export default function NotificationsPage() {
   };
 
   const handleMarkAllRead = async () => {
-    const token = localStorage.getItem("token");
-    if (!token || unreadCount === 0) return;
+    if (unreadCount === 0) return;
 
     setMarkingAll(true);
     try {
-      await axios.patch(`${API_BASE}/notifications/read-all`, null, {
-        params: { token },
-        data: { token },
-      });
+      await clientServer.patch("/notifications/read-all");
       setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
-    } catch (_) {
-      // Ignore error
+    } catch (err) {
+      if (err.response?.status === 401) {
+        router.replace("/login");
+      }
     } finally {
       setMarkingAll(false);
     }

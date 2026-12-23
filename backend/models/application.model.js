@@ -41,6 +41,25 @@ const applicationSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    analysis: {
+      mode: { type: String, enum: ["deterministic", "hybrid"], default: "deterministic" },
+      resumeHash: { type: String, default: "" },
+      matchScore: { type: Number, default: null }, // 0–100
+      matchedSkills: { type: [String], default: [] },
+      missingSkills: { type: [String], default: [] },
+      sections: { type: [String], default: [] },
+      foundSections: { type: [String], default: [] },
+      hasGithub: { type: Boolean, default: false },
+      hasLinkedin: { type: Boolean, default: false },
+      hasLinks: { type: Boolean, default: false },
+      extractedLinksCount: { type: Number, default: 0 },
+      summary: { type: String, default: "" },
+      strengths: { type: [String], default: [] },
+      gaps: { type: [String], default: [] },
+      interviewFocus: { type: [String], default: [] },
+      analyzedAt: { type: Date, default: null },
+      note: { type: String, default: "" },
+    },
   },
   { timestamps: true }
 );

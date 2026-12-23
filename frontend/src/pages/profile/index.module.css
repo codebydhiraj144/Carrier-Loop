@@ -96,7 +96,8 @@
 
 .mainDetails {
   flex: 1;
-  min-width: 0;
+  width: 100% !important;
+  min-width: 280px !important;
 }
 
 .nameRow {
@@ -118,10 +119,6 @@
   color: #94a3b8;
   margin: 0;
 }
-.mainDetails {
-  width: 100% !important;
-  min-width: 280px !important; /* Prevents the container from collapsing into a single-letter column */
-}
 
 .headlineText {
   width: 100% !important;
@@ -130,6 +127,7 @@
   word-break: normal !important;
   overflow-wrap: break-word !important;
 }
+
 .networkStats {
   font-size: 0.85rem;
   color: #0a66c2;
@@ -294,24 +292,50 @@
 /* ========================================================
    Exact Dashboard Feed Classes (Matching Width & Layout)
    ======================================================== */
+/* In Profile CSS: remove the appended dashboard block, then use this for the feed */
 .postsContainer {
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: stretch;
   width: 100%;
   margin-top: 1rem;
   gap: 1.5rem;
 }
 
 .singleCard {
-  width: 70%; /* Matches your dashboard width constraint */
+  width: 100%;
+  max-width: 100%; /* Matches container width on desktop; set e.g. 760px if you want a tighter cap */
+  margin: 0;
   display: flex;
   flex-direction: column;
-  background: transparent; /* Removes white card background */
-  border: none; /* Removes card box border */
-  border-bottom: 1px solid rgb(220, 220, 220); /* Adds clean bottom divider like dashboard */
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid rgb(220, 220, 220);
   padding-bottom: 1.2rem;
-  box-shadow: none; /* Removes card shadow */
+  box-shadow: none;
+  box-sizing: border-box;
+}
+
+.optionsContainer {
+  display: flex;
+  width: 65%;
+  margin: 0 auto;
+  justify-content: space-between;
+  align-items: center;
+  padding-top: 1rem;
+  margin-top: 0.5rem;
+  border-top: 1px solid #f1f5f9;
+}
+
+@media screen and (max-width: 768px) {
+  .singleCard {
+    padding-inline: 0.25rem;
+  }
+
+  .optionsContainer {
+    width: 100%;
+    padding-inline: 0.5rem;
+  }
 }
 
 .singleCard__profileContainer {
@@ -331,9 +355,6 @@
   flex-shrink: 0;
 }
 
-/* Post media container and image strictly forced to be rectangular */
-
-/* Post media container and image strictly forced to be rectangular */
 .singleCard__image {
   width: 100%;
   padding-top: 0.8rem;
@@ -345,13 +366,14 @@
 }
 
 .singleCard__image > img {
-  width: auto !important;
+  width: 100% !important;
   max-width: 100% !important;
-  max-height: 380px !important;
-  object-fit: contain !important;
+  max-height: 420px !important;
+  object-fit: cover !important;
   border-radius: 10px !important;
   display: block !important;
 }
+
 .optionsContainer {
   display: flex;
   width: 80%;
@@ -525,7 +547,7 @@
 .modalOverlay {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.5);
+  background: rgba(0, 0, 0, 0.6);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -571,6 +593,7 @@
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
+  margin-bottom: 0.75rem;
 }
 
 .formGroup label {
@@ -582,19 +605,21 @@
 .modalInput,
 .modalTextarea {
   width: 100%;
-  padding: 0.65rem 0.85rem;
+  padding: 0.75rem 1rem;
   border: 1px solid #cbd5e1;
   border-radius: 8px;
-  font-size: 0.92rem;
+  font-size: 0.95rem;
   outline: none;
   box-sizing: border-box;
   font-family: inherit;
   color: #1e293b;
+  transition: border-color 0.2s;
 }
 
 .modalInput:focus,
 .modalTextarea:focus {
   border-color: #0a66c2;
+  box-shadow: 0 0 0 2px rgba(10, 102, 194, 0.15);
 }
 
 .modalFooter {
@@ -603,74 +628,6 @@
   gap: 0.75rem;
   border-top: 1px solid #f1f5f9;
   padding-top: 1rem;
-}
-
-.cancelBtn {
-  background: #f1f5f9;
-  color: #475569;
-  border: none;
-  padding: 0.55rem 1.2rem;
-  border-radius: 8px;
-  font-size: 0.88rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.saveBtn {
-  background-color: #0a66c2;
-  color: #ffffff;
-  border: none;
-  padding: 0.55rem 1.4rem;
-  border-radius: 8px;
-  font-size: 0.88rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.saveBtn:hover {
-  background-color: #004182;
-}
-
-
-/* ========================================================
-   MOBILE RESPONSIVE FIXES FOR PROFILE HEADER & BUTTONS
-   ======================================================== */
-@media screen and (max-width: 768px) {
-  .profileHeader {
-    flex-direction: column !important;
-    align-items: flex-start !important;
-    gap: 1rem !important;
-    margin-top: 3.2rem !important;
-  }
-
-  .headerActions {
-    width: 100% !important;
-    display: flex !important;
-    flex-wrap: wrap !important;
-    gap: 0.5rem !important;
-    justify-content: flex-start !important;
-    margin-top: 0.5rem !important;
-  }
-
-  /* Make buttons fit comfortably on mobile rows */
-  .resumeBtn {
-    padding: 0.4rem 0.9rem !important;
-    font-size: 0.8rem !important;
-  }
-}
-
-
-.modalOverlay {
-  position: fixed;
-  top: 0;
-  left: 0;
-  width: 100vw;
-  height: 100vh;
-  background-color: rgba(0, 0, 0, 0.6);
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  z-index: 1000;
 }
 
 .modalContent {
@@ -692,34 +649,6 @@
   color: #1f2937;
 }
 
-.formGroup {
-  display: flex;
-  flex-direction: column;
-  gap: 0.35rem;
-  margin-bottom: 0.75rem;
-}
-
-.formGroup label {
-  font-size: 0.85rem;
-  font-weight: 500;
-  color: #4b5563;
-}
-
-.modalInput {
-  width: 100%;
-  padding: 0.75rem 1rem;
-  border: 1px solid #d1d5db;
-  border-radius: 8px;
-  font-size: 0.95rem;
-  outline: none;
-  transition: border-color 0.2s;
-}
-
-.modalInput:focus {
-  border-color: #0a66c2;
-  box-shadow: 0 0 0 2px rgba(10, 102, 194, 0.15);
-}
-
 .modalActions {
   display: flex;
   justify-content: flex-end;
@@ -728,12 +657,13 @@
 }
 
 .cancelBtn {
-  background: transparent;
+  background: #f1f5f9;
   border: 1px solid #d1d5db;
   color: #374151;
-  padding: 0.5rem 1.2rem;
-  border-radius: 6px;
-  font-weight: 500;
+  padding: 0.55rem 1.2rem;
+  border-radius: 8px;
+  font-size: 0.88rem;
+  font-weight: 600;
   cursor: pointer;
 }
 
@@ -745,8 +675,9 @@
   background: #0a66c2;
   border: none;
   color: white;
-  padding: 0.5rem 1.4rem;
-  border-radius: 6px;
+  padding: 0.55rem 1.4rem;
+  border-radius: 8px;
+  font-size: 0.88rem;
   font-weight: 600;
   cursor: pointer;
 }
@@ -755,3 +686,41 @@
   background: #004182;
 }
 
+/* ========================================================
+   MOBILE RESPONSIVE FIXES
+   ======================================================== */
+@media screen and (max-width: 768px) {
+  .container {
+    padding: 1rem 0.75rem;
+  }
+
+  .profileHeader {
+    flex-direction: column !important;
+    align-items: flex-start !important;
+    gap: 1rem !important;
+    margin-top: 3.2rem !important;
+  }
+
+  .headerActions {
+    width: 100% !important;
+    display: flex !important;
+    flex-wrap: wrap !important;
+    gap: 0.5rem !important;
+    justify-content: flex-start !important;
+    margin-top: 0.5rem !important;
+  }
+
+  .resumeBtn {
+    padding: 0.4rem 0.9rem !important;
+    font-size: 0.8rem !important;
+  }
+
+  .singleCard {
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .optionsContainer {
+    width: 100%;
+  }
+}

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { useRouter } from 'next/router';
 import { useSelector, useDispatch } from 'react-redux';
 import { reset } from '@/config/redux/reducer/AuthReducer';
@@ -8,17 +8,35 @@ export default function NavBarComponent() {
   const router = useRouter();
   const dispatch = useDispatch();
   const authState = useSelector((state) => state.auth);
+  const [hasToken, setHasToken] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    setHasToken(Boolean(localStorage.getItem("token")));
+  }, [router.asPath, authState?.loggedIn, authState?.profileFetched]);
+
+  const isAuthenticated = Boolean(
+    authState?.profileFetched || authState?.loggedIn || hasToken
+  );
 
   const handleLogout = () => {
-    localStorage.removeItem("token");
+    if (typeof window !== "undefined") {
+      localStorage.removeItem("token");
+      localStorage.removeItem("role");
+      localStorage.removeItem("user");
+    }
+    setHasToken(false);
     dispatch(reset());
-    router.push("/login");
+    router.replace("/login");
   };
 
   const handleLogoClick = () => {
-    const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
-    if (token || authState?.profileFetched) {
-      router.push("/dashboard");
+    if (isAuthenticated) {
+      const role =
+        typeof window !== "undefined"
+          ? localStorage.getItem("role") || authState?.role
+          : authState?.role;
+      router.push(role === "recruiter" ? "/recruiter/dashboard" : "/dashboard");
     } else {
       router.push("/");
     }
@@ -35,8 +53,7 @@ export default function NavBarComponent() {
         </h1>
 
         <div className={styles.navbarOptionContainer}>
-          {/* Show user controls if logged in */}
-          {authState?.profileFetched ? (
+          {isAuthenticated ? (
             <div style={{ display: "flex", gap: "1.2rem", alignItems: "center" }}>
               <button
                 type="button"
@@ -84,7 +101,6 @@ export default function NavBarComponent() {
               </p>
             </div>
           ) : (
-            /* Show "Be a part" ONLY if NOT logged in */
             <div
               onClick={() => router.push("/login")}
               className={styles.buttonJoin}

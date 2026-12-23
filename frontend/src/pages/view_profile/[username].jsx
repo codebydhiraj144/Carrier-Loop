@@ -1,18 +1,95 @@
 import React, { useEffect, useState } from 'react';
 import { useRouter } from 'next/router';
 import { useDispatch, useSelector } from 'react-redux';
-import { 
-  getAllposts, 
-  deletePost, 
-  incrementLikes, 
-  getAllComments, 
-  postComment 
+import {
+  getAllposts,
+  deletePost,
+  incrementLikes,
+  getAllComments,
+  postComment,
 } from '@/config/redux/action/postAction';
 import { resetpostId } from '@/config/redux/reducer/postReducer';
 import { clientServer, BASE_URL } from '@/config';
 import UserLayout from '@/layout/UserLayout';
 import DashboardLayout from '@/layout/DashboardLayout';
 import styles from './index.module.css';
+
+const DEFAULT_AVATAR =
+  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='32' fill='%23e2e8f0'/%3E%3Ccircle cx='32' cy='24' r='11' fill='%2394a3b8'/%3E%3Cpath d='M12 55c3.5-10 11.5-15 20-15s16.5 5 20 15' fill='%2394a3b8'/%3E%3C/svg%3E";
+
+const DEFAULT_BANNER =
+  'https://images.unsplash.com/photo-1579546929518-9e396f3cc809?auto=format&fit=crop&w=1000&q=80';
+
+const buildAssetUrl = (assetPath) => {
+  if (!assetPath) return '';
+  const str = String(assetPath).trim();
+  if (/^(https?:\/\/|data:|blob:)/i.test(str)) return str;
+  const cleaned = str
+    .replace(/\\/g, '/')
+    .replace(/^\/?uploads\//i, '')
+    .replace(/^\/+/, '');
+  return `${BASE_URL.replace(/\/+$/, '')}/uploads/${cleaned}`;
+};
+
+function extractPostMedia(post) {
+  const candidates = [
+    post?.mediaList,
+    post?.mediaFiles,
+    post?.images,
+    post?.photos,
+    post?.attachments,
+    post?.media,
+  ];
+
+  const collected = [];
+  for (const entry of candidates) {
+    if (!entry) continue;
+    if (Array.isArray(entry)) {
+      for (const item of entry) {
+        if (item) collected.push(item);
+      }
+    } else {
+      collected.push(entry);
+    }
+  }
+
+  const seen = new Set();
+  const unique = [];
+  for (const item of collected) {
+    const key =
+      typeof item === 'string'
+        ? item.trim()
+        : String(item?.filename || item?.url || item?.path || JSON.stringify(item));
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    unique.push(item);
+  }
+  return unique;
+}
+
+function formatPostTime(dateValue) {
+  if (!dateValue) return '';
+  const date = new Date(dateValue);
+  if (Number.isNaN(date.getTime())) return '';
+
+  const diffSec = Math.floor((Date.now() - date.getTime()) / 1000);
+  if (diffSec < 60) return 'Just now';
+
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m`;
+
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h`;
+
+  const diffDays = Math.floor(diffHr / 24);
+  if (diffDays < 7) return `${diffDays}d`;
+
+  return date.toLocaleDateString('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    year: date.getFullYear() !== new Date().getFullYear() ? 'numeric' : undefined,
+  });
+}
 
 export default function ViewProfile() {
   const router = useRouter();
@@ -28,13 +105,19 @@ export default function ViewProfile() {
   const [connectStatus, setConnectStatus] = useState('Connect');
   const [isSending, setIsSending] = useState(false);
   const [commentText, setCommentText] = useState('');
-const [isExpanded, setIsExpanded] = useState(false);
-const [expandedProjects, setExpandedProjects] = useState({});
-  // Currently logged-in user details
-  const loggedInUser = authState.user?.profile || authState.user || authState.profile;
-  const currentLoggedInId = loggedInUser?.userId?._id || loggedInUser?._id || loggedInUser?.userId;
+  const [isExpanded, setIsExpanded] = useState(false);
+  const [expandedProjects, setExpandedProjects] = useState({});
 
-  // 1. Fetch target user's profile and global posts feed whenever username changes
+  const [openMenuPostId, setOpenMenuPostId] = useState(null);
+  const [pendingDeletePostId, setPendingDeletePostId] = useState(null);
+  const [isDeletingPost, setIsDeletingPost] = useState(false);
+  const [brokenMediaKeys, setBrokenMediaKeys] = useState({});
+  const [lightbox, setLightbox] = useState(null);
+
+  const loggedInUser = authState.user?.profile || authState.user || authState.profile;
+  const currentLoggedInId =
+    loggedInUser?.userId?._id || loggedInUser?._id || loggedInUser?.userId;
+
   useEffect(() => {
     if (!router.isReady || !username) return;
 
@@ -43,15 +126,14 @@ const [expandedProjects, setExpandedProjects] = useState({});
         setLoading(true);
         setErrorMsg('');
 
-        // Fetch posts for the posts section
         dispatch(getAllposts());
 
-        const response = await clientServer.get('/user/get_user_profile_and_user_based_username', {
-          params: { username },
-        });
+        const response = await clientServer.get(
+          '/user/get_user_profile_and_user_based_username',
+          { params: { username } }
+        );
 
         const profileData = response.data.profile || response.data.user || response.data;
-        
         if (!profileData) {
           setErrorMsg('Profile not found');
         } else {
@@ -69,34 +151,33 @@ const [expandedProjects, setExpandedProjects] = useState({});
   }, [router.isReady, username, dispatch]);
 
   const user = userProfile?.userId || userProfile || {};
-  const avatar = user?.profilepicture || user?.profilePicture || 'default.jpg';
-  
-  // Define bioText safely here so it is available across the component
+  const rawAvatar = user?.profilepicture || user?.profilePicture;
+  const avatarSrc = rawAvatar ? buildAssetUrl(rawAvatar) : DEFAULT_AVATAR;
+  const bannerSrc = user?.coverPicture ? buildAssetUrl(user.coverPicture) : DEFAULT_BANNER;
   const bioText = userProfile?.bio || userProfile?.currentPost || user?.bio || '';
 
-  // Robust targetUserId extraction handling objects, nested fields, strings, and own ID fallback
-  const targetUserId = 
-    userProfile?.userId?._id || 
-    userProfile?.userId?.id || 
-    (typeof userProfile?.userId === 'string' ? userProfile?.userId : null) || 
-    userProfile?._id || 
-    userProfile?.id || 
-    user?._id || 
+  const targetUserId =
+    userProfile?.userId?._id ||
+    userProfile?.userId?.id ||
+    (typeof userProfile?.userId === 'string' ? userProfile?.userId : null) ||
+    userProfile?._id ||
+    userProfile?.id ||
+    user?._id ||
     user?.id ||
     userProfile?.user?._id ||
     userProfile?.user?.id;
 
-  // 2. Check connection status accurately (Connect vs Pending vs Connected)
+  const isOwnProfile =
+    Boolean(currentLoggedInId && targetUserId) &&
+    String(currentLoggedInId) === String(targetUserId);
+
   useEffect(() => {
     const checkExistingConnection = async () => {
       const token = localStorage.getItem('token');
-      if (!token || !targetUserId) return;
+      if (!token || !targetUserId || isOwnProfile) return;
 
       try {
-        // A. Check outgoing requests (requests you sent)
-        const sentRes = await clientServer.get('/user/getConnectionRequests', {
-          params: { token },
-        });
+        const sentRes = await clientServer.get('/user/getConnectionRequests');
         const sentRequests = sentRes.data?.connections || sentRes.data || [];
 
         const outgoingReq = sentRequests.find((req) => {
@@ -109,10 +190,7 @@ const [expandedProjects, setExpandedProjects] = useState({});
           return;
         }
 
-        // B. Check incoming requests (requests they sent to you)
-        const incomingRes = await clientServer.get('/user/user_connection_request', {
-          params: { token },
-        });
+        const incomingRes = await clientServer.get('/user/user_connection_request');
         const incomingRequests = incomingRes.data?.connections || incomingRes.data || [];
 
         const incomingReq = incomingRequests.find((req) => {
@@ -121,11 +199,12 @@ const [expandedProjects, setExpandedProjects] = useState({});
         });
 
         if (incomingReq) {
-          setConnectStatus(incomingReq.status_accepted === true ? 'Connected' : 'Accept Request');
+          setConnectStatus(
+            incomingReq.status_accepted === true ? 'Connected' : 'Accept Request'
+          );
           return;
         }
 
-        // C. Default: no relationship yet
         setConnectStatus('Connect');
       } catch (e) {
         console.error('Could not check connection status', e);
@@ -133,9 +212,55 @@ const [expandedProjects, setExpandedProjects] = useState({});
     };
 
     checkExistingConnection();
-  }, [targetUserId]);
+  }, [targetUserId, isOwnProfile]);
 
-  // 3. Handle sending connection requests cleanly
+  useEffect(() => {
+    if (!postsState.postId) return;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') dispatch(resetpostId());
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [postsState.postId, dispatch]);
+
+  useEffect(() => {
+    if (!openMenuPostId && !pendingDeletePostId) return;
+    const onDocClick = () => setOpenMenuPostId(null);
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setOpenMenuPostId(null);
+        if (!isDeletingPost) setPendingDeletePostId(null);
+      }
+    };
+    document.addEventListener('click', onDocClick);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('click', onDocClick);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [openMenuPostId, pendingDeletePostId, isDeletingPost]);
+
+  useEffect(() => {
+    if (!lightbox) return;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') setLightbox(null);
+      if (e.key === 'ArrowRight') {
+        setLightbox((prev) =>
+          prev ? { ...prev, index: (prev.index + 1) % prev.urls.length } : null
+        );
+      }
+      if (e.key === 'ArrowLeft') {
+        setLightbox((prev) =>
+          prev
+            ? { ...prev, index: (prev.index - 1 + prev.urls.length) % prev.urls.length }
+            : null
+        );
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [lightbox]);
+
   const handleSendConnection = async () => {
     const token = localStorage.getItem('token');
     if (!token || !targetUserId || isSending) return;
@@ -148,7 +273,6 @@ const [expandedProjects, setExpandedProjects] = useState({});
     try {
       setIsSending(true);
       await clientServer.post('/user/send_connection_request', {
-        token,
         connectionId: targetUserId,
         receiverId: targetUserId,
       });
@@ -165,509 +289,919 @@ const [expandedProjects, setExpandedProjects] = useState({});
     }
   };
 
-  // Updated ATS Resume Download Handler
   const handleDownloadResume = () => {
     const profileUsername = username || user?.username;
-
     if (!profileUsername) {
-      alert("Username not found");
+      alert('Username not found');
       return;
     }
-
     router.push(`/resume-preview/${profileUsername}`);
   };
 
-  // Post Actions
   const handleDeletePost = async (postId) => {
     await dispatch(deletePost({ post_id: postId }));
     dispatch(getAllposts());
   };
 
+  const handleConfirmDeletePost = async () => {
+    if (!pendingDeletePostId || isDeletingPost) return;
+    setIsDeletingPost(true);
+    try {
+      await handleDeletePost(pendingDeletePostId);
+    } finally {
+      setIsDeletingPost(false);
+      setPendingDeletePostId(null);
+    }
+  };
+
   const handleAddComment = async () => {
     if (!commentText.trim() || !postsState.postId) return;
-    await dispatch(postComment({ post_id: postsState.postId, commentBody: commentText }));
+    await dispatch(
+      postComment({ post_id: postsState.postId, commentBody: commentText.trim() })
+    );
     setCommentText('');
     dispatch(getAllComments({ post_id: postsState.postId }));
     dispatch(getAllposts());
   };
 
-  // Robust User Posts Filter for View Profile Page
-  const profileUserId = userProfile?.userId?._id || userProfile?.userId || userProfile?._id || user?._id;
-  const userPosts = (postsState.posts || []).filter((p) => {
-    const postAuthorId = p.userId?._id || p.userId?.id || (typeof p.userId === 'string' ? p.userId : null) || p.user?._id || p.user;
-    return profileUserId && postAuthorId && String(postAuthorId).trim() === String(profileUserId).trim();
+  const postsArray = Array.isArray(postsState.posts)
+    ? postsState.posts
+    : Array.isArray(postsState.posts?.posts)
+      ? postsState.posts.posts
+      : [];
+
+  const profileUserId = String(
+    userProfile?.userId?._id ||
+      userProfile?.userId?.id ||
+      (typeof userProfile?.userId === 'string' ? userProfile?.userId : '') ||
+      userProfile?._id ||
+      user?._id ||
+      ''
+  ).trim();
+
+  const viewedUsername = String(
+    username || user?.username || userProfile?.userId?.username || ''
+  )
+    .trim()
+    .toLowerCase();
+
+  const userPosts = postsArray.filter((p) => {
+    const postAuthorId = String(
+      p?.userId?._id ||
+        p?.userId?.id ||
+        (typeof p?.userId === 'string' ? p.userId : '') ||
+        p?.user?._id ||
+        p?.user ||
+        ''
+    ).trim();
+
+    if (profileUserId && postAuthorId) {
+      return postAuthorId === profileUserId;
+    }
+
+    const postUsername = String(p?.userId?.username || p?.user?.username || '')
+      .trim()
+      .toLowerCase();
+    return Boolean(viewedUsername && postUsername === viewedUsername);
   });
 
+  const renderPostMedia = (post) => {
+    const rawMedia = extractPostMedia(post);
+    const mediaItems = rawMedia
+      .map((item, idx) => {
+        const key = `${post._id}-${idx}`;
+        const url = buildAssetUrl(item);
+        return { key, url };
+      })
+      .filter((m) => Boolean(m.url));
+
+    if (!mediaItems.length) return null;
+
+    const urls = mediaItems.map((m) => m.url);
+    const markBroken = (key) => {
+      setBrokenMediaKeys((prev) => ({ ...prev, [key]: true }));
+    };
+
+    const renderTileImage = (m, alt, extraStyle = {}) => {
+      if (brokenMediaKeys[m.key]) {
+        return (
+          <div
+            style={{
+              width: '100%',
+              height: '100%',
+              background: '#1f2937',
+              color: '#e5e7eb',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              fontSize: '0.8rem',
+              ...extraStyle,
+            }}
+          >
+            Image unavailable
+          </div>
+        );
+      }
+
+      return (
+        <img
+          src={m.url}
+          alt={alt}
+          style={{
+            width: '100%',
+            height: '100%',
+            objectFit: 'cover',
+            display: 'block',
+            ...extraStyle,
+          }}
+          onError={() => markBroken(m.key)}
+        />
+      );
+    };
+
+    if (mediaItems.length === 1) {
+      return (
+        <div className={styles.singleCard__image}>
+          {renderTileImage(mediaItems[0], 'post-media', {
+            cursor: 'pointer',
+            width: 'auto',
+            maxWidth: '100%',
+            maxHeight: '380px',
+            objectFit: 'contain',
+          })}
+        </div>
+      );
+    }
+
+    const extraCount = Math.max(0, rawMedia.length - 4);
+
+    if (mediaItems.length === 2) {
+      return (
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: '1fr 1fr',
+            gap: '3px',
+            marginTop: '0.65rem',
+            borderRadius: '10px',
+            overflow: 'hidden',
+            background: '#1f2937',
+          }}
+        >
+          {mediaItems.map((m, idx) => (
+            <div
+              key={m.key}
+              style={{ height: '220px', overflow: 'hidden', cursor: 'pointer' }}
+              onClick={() => setLightbox({ urls, index: idx })}
+            >
+              {renderTileImage(m, `post-media-${idx + 1}`)}
+            </div>
+          ))}
+        </div>
+      );
+    }
+
+    const bottomItems = mediaItems.slice(1, 4);
+    const bottomCols = mediaItems.length === 3 ? '1fr 1fr' : 'repeat(3, 1fr)';
+    const bottomHeight = mediaItems.length === 3 ? '145px' : '135px';
+
+    return (
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '3px',
+          marginTop: '0.65rem',
+          borderRadius: '10px',
+          overflow: 'hidden',
+          background: '#1f2937',
+        }}
+      >
+        <div
+          style={{ height: '240px', overflow: 'hidden', cursor: 'pointer' }}
+          onClick={() => setLightbox({ urls, index: 0 })}
+        >
+          {renderTileImage(mediaItems[0], 'post-media-1')}
+        </div>
+
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: bottomCols,
+            gap: '3px',
+          }}
+        >
+          {bottomItems.map((m, idx) => {
+            const actualIndex = idx + 1;
+            const showPlusOverlay = actualIndex === 3 && extraCount > 0;
+            return (
+              <div
+                key={m.key}
+                style={{
+                  position: 'relative',
+                  height: bottomHeight,
+                  overflow: 'hidden',
+                  cursor: 'pointer',
+                }}
+                onClick={() => setLightbox({ urls, index: actualIndex })}
+              >
+                {renderTileImage(m, `post-media-${actualIndex + 1}`)}
+                {showPlusOverlay && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      inset: 0,
+                      background: 'rgba(17, 24, 39, 0.58)',
+                      color: '#fff',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      fontSize: '1.5rem',
+                      fontWeight: 600,
+                      pointerEvents: 'none',
+                    }}
+                  >
+                    +{extraCount}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
   const isDisabled =
-    connectStatus === 'Pending' ||
-    connectStatus === 'Connected' ||
-    isSending;
+    connectStatus === 'Pending' || connectStatus === 'Connected' || isSending;
+
+  const commentsList = Array.isArray(postsState.comments) ? postsState.comments : [];
 
   return (
     <UserLayout>
       <DashboardLayout>
         <div className={styles.profileFeedContainer}>
           {loading ? (
-            <p style={{ textAlign: 'center', color: '#666', marginTop: '2rem' }}>
-              Loading profile...
-            </p>
+            <div className={styles.profileHeroCard}>
+              <p style={{ textAlign: 'center', color: '#6b7280', padding: '2rem', margin: 0 }}>
+                Loading profile...
+              </p>
+            </div>
           ) : errorMsg ? (
-            <div style={{ textAlign: 'center', padding: '2rem' }}>
-              <p style={{ color: '#ef4444' }}>{errorMsg}</p>
-              <button 
-                type="button" 
+            <div className={styles.profileHeroCard} style={{ textAlign: 'center', padding: '2rem' }}>
+              <p style={{ color: '#dc2626', margin: 0 }}>{errorMsg}</p>
+              <button
+                type="button"
                 onClick={() => router.push('/discover')}
-                className={styles.connectBtn}
-                style={{ marginTop: '0.8rem' }}
+                className={styles.resumeBtn}
+                style={{ marginTop: '1rem' }}
               >
                 Back to Discover
               </button>
             </div>
           ) : (
             <div className={styles.profileCard}>
-              {/* Banner + Overlapping Avatar */}
-              <div className={styles.banner}>
-                <img
-                  src={
-                    user?.coverPicture 
-                      ? `${BASE_URL}/${user.coverPicture.replace(/\\/g, '/').replace(/^uploads\//i, '')}` 
-                      : "https://images.unsplash.com/photo-1579546929518-9e396f3cc809?auto=format&fit=crop&w=800&q=80"
-                  }
-                  alt="Banner"
-                  className={styles.bannerImg}
-                  onError={(e) => {
-                    e.target.src = "https://images.unsplash.com/photo-1579546929518-9e396f3cc809?auto=format&fit=crop&w=800&q=80";
-                  }}
-                />
-                <div className={styles.avatarWrapper}>
+              <div className={styles.profileHeroCard}>
+                <div className={styles.banner}>
                   <img
-                    src={`${BASE_URL}/${avatar}`}
-                    alt={user?.name || 'User'}
-                    className={styles.avatarImg}
+                    src={bannerSrc}
+                    alt="Banner"
+                    className={styles.bannerImg}
                     onError={(e) => {
-                      e.target.src = `${BASE_URL}/default.jpg`;
+                      e.currentTarget.onerror = null;
+                      e.currentTarget.src = DEFAULT_BANNER;
                     }}
                   />
+                  <div className={styles.avatarWrapper}>
+                    <img
+                      src={avatarSrc}
+                      alt={user?.name || 'User'}
+                      className={styles.avatarImg}
+                      onError={(e) => {
+                        e.currentTarget.onerror = null;
+                        e.currentTarget.src = DEFAULT_AVATAR;
+                      }}
+                    />
+                  </div>
+                </div>
+
+                <div className={styles.profileBody}>
+                  <div className={styles.headerRow}>
+                    <div>
+                      <h2 className={styles.name}>{user?.name || 'Member'}</h2>
+                      {(userProfile?.currentPost ||
+                        userProfile?.headline ||
+                        user?.currentPost ||
+                        user?.headline) && (
+                        <p className={styles.headline}>
+                          {userProfile?.currentPost ||
+                            userProfile?.headline ||
+                            user?.currentPost ||
+                            user?.headline}
+                        </p>
+                      )}
+                      {user?.username && <p className={styles.handle}>@{user.username}</p>}
+                    </div>
+
+                    <div className={styles.btnGroup}>
+                      {isOwnProfile ? (
+                        <button
+                          type="button"
+                          onClick={() => router.push('/profile')}
+                          className={styles.connectBtn}
+                        >
+                          Edit Profile
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isDisabled}
+                          onClick={handleSendConnection}
+                          className={
+                            connectStatus === 'Pending' || connectStatus === 'Connected'
+                              ? styles.requestedBtn
+                              : styles.connectBtn
+                          }
+                        >
+                          {isSending ? 'Sending...' : connectStatus}
+                        </button>
+                      )}
+
+                      {connectStatus === 'Connected' && targetUserId && !isOwnProfile && (
+                        <button
+                          type="button"
+                          onClick={() => router.push(`/messages?userId=${targetUserId}`)}
+                          className={styles.connectBtn}
+                        >
+                          Message
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={handleDownloadResume}
+                        className={styles.resumeBtn}
+                      >
+                        Download Resume
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className={styles.aboutBlock}>
+                    <h3>About</h3>
+                    {(() => {
+                      const text = bioText || 'No bio added yet.';
+                      const isLongBio = text.length > 220;
+                      const displayedText =
+                        isExpanded || !isLongBio ? text : `${text.slice(0, 220)}...`;
+
+                      return (
+                        <div>
+                          <p
+                            style={{
+                              margin: 0,
+                              color: '#374151',
+                              lineHeight: 1.6,
+                              fontSize: '0.95rem',
+                              whiteSpace: 'pre-line',
+                            }}
+                          >
+                            {displayedText}
+                          </p>
+                          {isLongBio && (
+                            <button
+                              type="button"
+                              onClick={() => setIsExpanded(!isExpanded)}
+                              style={{
+                                background: 'none',
+                                border: 'none',
+                                color: '#2563eb',
+                                fontWeight: 600,
+                                cursor: 'pointer',
+                                padding: 0,
+                                marginTop: '6px',
+                                fontSize: '0.9rem',
+                              }}
+                            >
+                              {isExpanded ? '...less' : '...more'}
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </div>
                 </div>
               </div>
 
-            {/* Profile Body */}
-      <div 
-  className={styles.profileBody} 
-  style={{ 
-    marginTop: '-24px',          /* Pulls the white card up to overlap the avatar */
-    position: 'relative', 
-    background: '#fff', 
-    borderRadius: '12px', 
-    padding: '24px', 
-    boxShadow: '0 1px 3px rgba(0,0,0,0.1)' 
-  }}
->
-    <div className={styles.headerRow} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '16px' }}>
-                  <div>
-                    <h2 className={styles.name} style={{ margin: 0, fontSize: '1.75rem', fontWeight: 'bold', color: '#1f2937' }}>
-                      {user?.name || 'Member'}
-                    </h2>
-
-                    {/* Professional Headline (LinkedIn Style) */}
-                    {(userProfile?.currentPost || userProfile?.headline || user?.currentPost || user?.headline) && (
-                      <p style={{ fontSize: '0.95rem', color: '#4b5563', margin: '4px 0 0 0', fontWeight: '500' }}>
-                        {userProfile?.currentPost || userProfile?.headline || user?.currentPost || user?.headline}
-                      </p>
-                    )}
-                  </div>
-
-                  <div className={styles.btnGroup} style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-                    <button
-                      type="button"
-                      disabled={isDisabled}
-                      onClick={handleSendConnection}
-                      className={
-                        connectStatus === 'Connected' || connectStatus === 'Pending'
-                          ? styles.requestedBtn
-                          : styles.connectBtn
-                      }
-                      style={{ padding: '8px 16px', borderRadius: '6px', fontWeight: 500, cursor: 'pointer' }}
+              {userProfile?.pastWork && userProfile.pastWork.length > 0 && (
+                <div className={styles.section}>
+                  <h3>Experience</h3>
+                  {userProfile.pastWork.map((work, idx) => (
+                    <div
+                      key={idx}
+                      style={{
+                        marginBottom: idx < userProfile.pastWork.length - 1 ? '12px' : 0,
+                      }}
                     >
-                      {isSending ? 'Sending...' : connectStatus}
-                    </button>
+                      <strong>{work.position}</strong>
+                      <p style={{ margin: '4px 0', color: '#4b5563', fontSize: '0.9rem' }}>
+                        {work.company}
+                      </p>
+                      <div style={{ fontSize: '0.85rem', color: '#6b7280' }}>
+                        {work.years ? `${work.years} yrs` : ''}{' '}
+                        {work.description ? `• ${work.description}` : ''}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
 
-                    {connectStatus === 'Connected' && targetUserId && (
-                      <button
-                        type="button"
-                        onClick={() => router.push(`/messages?userId=${targetUserId}`)}
+              {userProfile?.education && userProfile.education.length > 0 && (
+                <div className={styles.section}>
+                  <h3>Education</h3>
+                  {userProfile.education.map((edu, idx) => (
+                    <div
+                      key={idx}
+                      style={{
+                        marginBottom: idx < userProfile.education.length - 1 ? '12px' : 0,
+                      }}
+                    >
+                      <strong>{edu.school}</strong>
+                      <p style={{ margin: '4px 0', color: '#4b5563', fontSize: '0.9rem' }}>
+                        {edu.degree}
+                      </p>
+                      <div style={{ fontSize: '0.85rem', color: '#6b7280' }}>
+                        {edu.year ? `${edu.year}` : ''}{' '}
+                        {edu.percentage ? `• Grade/Score: ${edu.percentage}` : ''}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {userProfile?.certifications && userProfile.certifications.length > 0 && (
+                <div className={styles.section}>
+                  <h3>Certifications & Licenses</h3>
+                  {userProfile.certifications.map((cert, idx) => {
+                    const certMeta = [
+                      typeof cert === 'object' ? cert.issuer : '',
+                      typeof cert === 'object' ? cert.issueDate || cert.year : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' • ');
+
+                    return (
+                      <div
+                        key={idx}
                         style={{
-                          background: '#ffffff',
-                          color: '#0a66c2',
-                          border: '1px solid #0a66c2',
-                          padding: '8px 16px',
-                          borderRadius: '6px',
-                          cursor: 'pointer',
-                          fontWeight: 600,
+                          marginBottom:
+                            idx < userProfile.certifications.length - 1 ? '12px' : 0,
                         }}
                       >
-                        Message
-                      </button>
-                    )}
+                        <strong>{typeof cert === 'string' ? cert : cert.title}</strong>
+                        {certMeta && (
+                          <div style={{ fontSize: '0.85rem', color: '#6b7280', marginTop: '4px' }}>
+                            {certMeta}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
 
-                    <button
-                      type="button"
-                      onClick={handleDownloadResume}
-                      className={styles.resumeBtn}
-                      style={{ background: '#0a66c2', color: '#fff', border: 'none', padding: '8px 16px', borderRadius: '6px', cursor: 'pointer', fontWeight: 500 }}
-                    >
-                      Download Resume
-                    </button>
+              {userProfile?.projects && userProfile.projects.length > 0 && (
+                <div className={styles.section}>
+                  <h3>Projects</h3>
+                  {userProfile.projects.map((proj, idx) => {
+                    const rawDesc = proj.description || '';
+                    let descList = [];
+                    if (Array.isArray(rawDesc)) {
+                      descList = rawDesc.flatMap((item) =>
+                        typeof item === 'string'
+                          ? item.split(/(?:\r?\n)+|\.\s+/)
+                          : [item]
+                      );
+                    } else if (typeof rawDesc === 'string') {
+                      descList = rawDesc.split(/(?:\r?\n)+|\.\s+/);
+                    }
+
+                    descList = descList
+                      .map((s) => (s != null ? String(s).trim() : ''))
+                      .filter(Boolean);
+
+                    const isProjectExpanded = expandedProjects[idx] || false;
+                    const hasManyPoints = descList.length > 2;
+                    const visiblePoints =
+                      isProjectExpanded || !hasManyPoints
+                        ? descList
+                        : descList.slice(0, 2);
+
+                    return (
+                      <div
+                        key={idx}
+                        style={{
+                          marginBottom:
+                            idx < userProfile.projects.length - 1 ? '14px' : 0,
+                        }}
+                      >
+                        <strong style={{ display: 'block', marginBottom: '4px' }}>
+                          {proj.title}
+                        </strong>
+
+                        {proj.techStack && (
+                          <p style={{ fontSize: '0.85rem', color: '#4b5563', margin: '0 0 8px 0' }}>
+                            <strong style={{ color: '#1f2937' }}>Tech Stack:</strong>{' '}
+                            {proj.techStack}
+                          </p>
+                        )}
+
+                        {descList.length > 0 ? (
+                          <div>
+                            <ul
+                              style={{
+                                margin: '6px 0 6px 20px',
+                                padding: 0,
+                                fontSize: '0.9rem',
+                                color: '#374151',
+                                lineHeight: 1.5,
+                              }}
+                            >
+                              {visiblePoints.map((point, pIdx) => {
+                                const cleaned = String(point).replace(/\.$/, '');
+                                return (
+                                  <li key={pIdx} style={{ marginBottom: '4px' }}>
+                                    {cleaned}.
+                                  </li>
+                                );
+                              })}
+                            </ul>
+
+                            {hasManyPoints && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedProjects((prev) => ({
+                                    ...prev,
+                                    [idx]: !isProjectExpanded,
+                                  }))
+                                }
+                                style={{
+                                  background: 'none',
+                                  border: 'none',
+                                  color: '#2563eb',
+                                  fontWeight: 600,
+                                  cursor: 'pointer',
+                                  padding: 0,
+                                  marginTop: '2px',
+                                  fontSize: '0.85rem',
+                                }}
+                              >
+                                {isProjectExpanded ? '...less' : '...more'}
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          <p style={{ margin: '6px 0', fontSize: '0.9rem', color: '#374151' }}>
+                            {proj.description || ''}
+                          </p>
+                        )}
+
+                        {proj.link && (
+                          <a
+                            href={
+                              proj.link.startsWith('http')
+                                ? proj.link
+                                : `https://${proj.link}`
+                            }
+                            target="_blank"
+                            rel="noreferrer"
+                            style={{
+                              fontSize: '0.85rem',
+                              display: 'inline-block',
+                              marginTop: '6px',
+                            }}
+                          >
+                            View Project ↗
+                          </a>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {userProfile?.skills && userProfile.skills.length > 0 && (
+                <div className={styles.section}>
+                  <h3>Skills</h3>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+                    {userProfile.skills.map((skill, idx) => (
+                      <span
+                        key={idx}
+                        style={{
+                          background: '#f5f4f0',
+                          color: '#1f2937',
+                          padding: '0.35rem 0.75rem',
+                          borderRadius: '16px',
+                          fontSize: '0.85rem',
+                          fontWeight: 500,
+                        }}
+                      >
+                        {skill}
+                      </span>
+                    ))}
                   </div>
                 </div>
-
-       {/* About Section */}
-<div className={styles.section} style={{ marginTop: '24px', borderTop: '1px solid #e5e7eb', paddingTop: '20px' }}>
-  <h3 style={{ margin: '0 0 10px 0', fontSize: '1.2rem', color: '#1f2937' }}>About</h3>
-  
-  {(() => {
-    const bioString = bioText || 'No bio provided yet.';
-    const isLongBio = bioString.length > 220;
-    const displayedText = isExpanded || !isLongBio 
-      ? bioString 
-      : `${bioString.substring(0, 220)}...`;
-
-    return (
-      <div>
-        <p style={{ margin: 0, color: '#4b5563', lineHeight: '1.6', fontSize: '0.95rem', whiteSpace: 'pre-line' }}>
-          {displayedText}
-        </p>
-        {isLongBio && (
-          <button
-            type="button"
-            onClick={() => setIsExpanded(!isExpanded)}
-            style={{
-              background: 'none',
-              border: 'none',
-              color: '#0a66c2',
-              fontWeight: 600,
-              cursor: 'pointer',
-              padding: 0,
-              marginTop: '6px',
-              fontSize: '0.9rem'
-            }}
-          >
-            {isExpanded ? '...less' : '...more'}
-          </button>
-        )}
-      </div>
-    );
-  })()}
-</div>                {/* Experience Section */}
-                {userProfile?.pastWork && userProfile.pastWork.length > 0 && (
-                  <div className={styles.section} style={{ marginTop: '24px', borderTop: '1px solid #e5e7eb', paddingTop: '20px' }}>
-                    <h3 style={{ margin: '0 0 12px 0', fontSize: '1.2rem', color: '#1f2937' }}>Experience</h3>
-                    {userProfile.pastWork.map((work, idx) => (
-                      <div key={idx} className={styles.singleCard} style={{ border: '1px solid #e5e7eb', borderRadius: '10px', padding: '16px', marginBottom: '12px', background: '#fff' }}>
-                        <strong style={{ fontSize: '1rem', color: '#1f2937' }}>{work.position}</strong>
-                        <p style={{ margin: '4px 0', color: '#4b5563', fontSize: '0.9rem' }}>{work.company}</p>
-                        <div style={{ fontSize: '0.85rem', color: '#6b7280' }}>
-                          {work.years ? `${work.years} yrs` : ''} {work.description ? `• ${work.description}` : ''}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {/* Education Section */}
-                {userProfile?.education && userProfile.education.length > 0 && (
-                  <div className={styles.section} style={{ marginTop: '24px', borderTop: '1px solid #e5e7eb', paddingTop: '20px' }}>
-                    <h3 style={{ margin: '0 0 12px 0', fontSize: '1.2rem', color: '#1f2937' }}>Education</h3>
-                    {userProfile.education.map((edu, idx) => (
-                      <div key={idx} className={styles.singleCard} style={{ border: '1px solid #e5e7eb', borderRadius: '10px', padding: '16px', marginBottom: '12px', background: '#fff' }}>
-                        <strong style={{ fontSize: '1rem', color: '#1f2937' }}>{edu.school}</strong>
-                        <p style={{ margin: '4px 0', color: '#4b5563', fontSize: '0.9rem' }}>{edu.degree}</p>
-                        <div style={{ fontSize: '0.85rem', color: '#6b7280' }}>
-                          {edu.year ? `${edu.year}` : ''} {edu.percentage ? `• Grade/Score: ${edu.percentage}` : ''}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {/* Certifications Section */}
-                {userProfile?.certifications && userProfile.certifications.length > 0 && (
-                  <div className={styles.section} style={{ marginTop: '24px', borderTop: '1px solid #e5e7eb', paddingTop: '20px' }}>
-                    <h3 style={{ margin: '0 0 12px 0', fontSize: '1.2rem', color: '#1f2937' }}>Certifications & Licenses</h3>
-                    {userProfile.certifications.map((cert, idx) => (
-                      <div key={idx} className={styles.singleCard} style={{ border: '1px solid #e5e7eb', borderRadius: '10px', padding: '16px', marginBottom: '12px', background: '#fff' }}>
-                        <strong style={{ fontSize: '1rem', color: '#1f2937' }}>{typeof cert === 'string' ? cert : cert.title}</strong>
-                        <div style={{ fontSize: '0.85rem', color: '#6b7280', marginTop: '4px' }}>
-                          {cert.issuer || 'apna college'} {cert.issueDate || cert.year ? `• ${cert.issueDate || cert.year}` : ''}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-               {/* Projects Section */}
-{userProfile?.projects && userProfile.projects.length > 0 && (
-  <div className={styles.section} style={{ marginTop: '24px', borderTop: '1px solid #e5e7eb', paddingTop: '20px' }}>
-    <h3 style={{ margin: '0 0 12px 0', fontSize: '1.2rem', color: '#1f2937' }}>Projects</h3>
-    {userProfile.projects.map((proj, idx) => {
-      let rawDesc = proj.description || "";
-      let descList = [];
-
-      if (Array.isArray(rawDesc)) {
-        descList = rawDesc.flatMap(item => 
-          typeof item === 'string' ? item.split(/(?:\r?\n)+|\.\s+/) : [item]
-        );
-      } else if (typeof rawDesc === 'string') {
-        descList = rawDesc.split(/(?:\r?\n)+|\.\s+/);
-      }
-
-      descList = descList.map(s => (s != null ? String(s).trim() : '')).filter(Boolean);
-
-      // Truncation logic: show first 2 points unless expanded
-      const isProjectExpanded = expandedProjects[idx] || false;
-      const hasManyPoints = descList.length > 2;
-      const visiblePoints = isProjectExpanded || !hasManyPoints ? descList : descList.slice(0, 2);
-
-      return (
-        <div key={idx} className={styles.singleCard} style={{ border: '1px solid #e5e7eb', borderRadius: '10px', padding: '16px', marginBottom: '16px', background: '#fff' }}>
-          <strong style={{ fontSize: '1.05rem', color: '#1f2937', display: 'block', marginBottom: '4px' }}>{proj.title}</strong>
-          
-          {proj.techStack && (
-            <p style={{ fontSize: '0.85rem', color: '#4b5563', margin: '0 0 8px 0' }}>
-              <strong style={{ color: '#1f2937' }}>Tech Stack:</strong> {proj.techStack}
-            </p>
-          )}
-
-          {descList.length > 0 ? (
-            <div>
-              <ul style={{ margin: '6px 0 6px 20px', padding: 0, fontSize: '0.9rem', color: '#374151', lineHeight: '1.5' }}>
-                {visiblePoints.map((point, pIdx) => {
-                  const cleaned = String(point).replace(/\.$/, '');
-                  return (
-                    <li key={pIdx} style={{ marginBottom: '4px' }}>
-                      {cleaned}.
-                    </li>
-                  );
-                })}
-              </ul>
-
-              {hasManyPoints && (
-                <button
-                  type="button"
-                  onClick={() => setExpandedProjects(prev => ({ ...prev, [idx]: !isProjectExpanded }))}
-                  style={{
-                    background: 'none',
-                    border: 'none',
-                    color: '#0a66c2',
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                    padding: 0,
-                    marginTop: '2px',
-                    fontSize: '0.85rem'
-                  }}
-                >
-                  {isProjectExpanded ? '...less' : '...more'}
-                </button>
               )}
-            </div>
-          ) : (
-            <p style={{ margin: '6px 0', fontSize: '0.9rem', color: '#374151', lineHeight: '1.5' }}>
-              {proj.description || ''}
-            </p>
-          )}
 
-          {proj.link && (
-            <a
-              href={proj.link.startsWith('http') ? proj.link : `https://${proj.link}`}
-              target="_blank"
-              rel="noreferrer"
-              style={{ fontSize: '0.85rem', color: '#0a66c2', textDecoration: 'none', fontWeight: 600, display: 'inline-block', marginTop: '6px' }}
-            >
-              View Project ↗
-            </a>
-          )}
-        </div>
-      );
-    })}
-  </div>
-)}
+              <div className={`${styles.section} ${styles.postsSection}`}>
+                <h3>Posts ({userPosts.length})</h3>
 
-                {/* Skills Section */}
-                {userProfile?.skills && userProfile.skills.length > 0 && (
-                  <div className={styles.section}>
-                    <h3>Skills</h3>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
-                      {userProfile.skills.map((skill, idx) => (
-                        <span
-                          key={idx}
-                          style={{
-                            background: '#f1f5f9',
-                            color: '#1e293b',
-                            padding: '0.3rem 0.7rem',
-                            borderRadius: '16px',
-                            fontSize: '0.85rem',
-                            fontWeight: 500,
-                          }}
-                        >
-                          {skill}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* Activity & Posts Section */}
-                <div className={styles.section}>
-                  <h3>Posts ({userPosts.length})</h3>
-
-                  <div className={styles.postsContainer}>
-                    {userPosts.length > 0 ? (
-                      userPosts.map((post) => {
-                        const isOwner = String(post.userId?._id || post.userId) === String(currentLoggedInId);
-                        const isLikedByMe = Array.isArray(post.likes) && post.likes.some(
+                <div className={styles.postsContainer}>
+                  {userPosts.length > 0 ? (
+                    userPosts.map((post) => {
+                      const isOwner =
+                        String(post.userId?._id || post.userId) ===
+                        String(currentLoggedInId);
+                      const isLikedByMe =
+                        Array.isArray(post.likes) &&
+                        post.likes.some(
                           (id) => String(id) === String(currentLoggedInId)
                         );
 
-                        const likesCount = Array.isArray(post.likes) ? post.likes.length : (post.likes || 0);
-                        const commentsCount = typeof post.comments === 'number'
+                      const likesCount = Array.isArray(post.likes)
+                        ? post.likes.length
+                        : post.likes || 0;
+                      const commentsCount =
+                        typeof post.comments === 'number'
                           ? post.comments
                           : Array.isArray(post.comments)
-                          ? post.comments.length
-                          : 0;
+                            ? post.comments.length
+                            : 0;
 
-                        return (
-                          <div key={post._id} className={styles.singleCard}>
-                            {/* Author Header & Body Text */}
-                            <div className={styles.singleCard__profileContainer}>
-                              <img 
-                                className={styles.userProfile} 
-                                src={`${BASE_URL}/${avatar}`} 
-                                alt="profile"
+                      const postTimeLabel = formatPostTime(post.createdAt);
+                      const postTimeTitle = post.createdAt
+                        ? new Date(post.createdAt).toLocaleString('en-IN')
+                        : '';
+
+                      return (
+                        <div key={post._id} className={styles.singleCard}>
+                          <div className={styles.singleCard__profileContainer}>
+                            <img
+                              className={styles.userProfile}
+                              src={avatarSrc}
+                              alt="profile"
+                              onError={(e) => {
+                                e.currentTarget.onerror = null;
+                                e.currentTarget.src = DEFAULT_AVATAR;
+                              }}
+                            />
+
+                            <div style={{ width: '100%' }}>
+                              <div
                                 style={{
-                                  borderRadius: '50%',
-                                  width: '48px',
-                                  height: '48px',
-                                  objectFit: 'cover'
+                                  display: 'flex',
+                                  justifyContent: 'space-between',
+                                  alignItems: 'center',
+                                  width: '100%',
                                 }}
-                              />
-
-                              <div style={{ width: '100%' }}>
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
-                                  <p style={{ fontWeight: 'bold', margin: 0 }}>{user?.name}</p>
-
-                                  {isOwner && (
-                                    <div 
-                                      onClick={() => handleDeletePost(post._id)}
-                                      style={{ cursor: 'pointer', display: 'flex', alignItems: 'center' }}
+                              >
+                                <div
+                                  style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '6px',
+                                    flexWrap: 'wrap',
+                                  }}
+                                >
+                                  <p style={{ fontWeight: 'bold', margin: 0 }}>
+                                    {user?.name}
+                                  </p>
+                                  {postTimeLabel && (
+                                    <span
+                                      title={postTimeTitle}
+                                      style={{ color: '#6b7280', fontSize: '0.8rem' }}
                                     >
-                                      <svg 
-                                        style={{ height: '20px', color: 'red' }} 
-                                        xmlns="http://www.w3.org/2000/svg" 
-                                        fill="none" 
-                                        viewBox="0 0 24 24" 
-                                        strokeWidth={1.5} 
-                                        stroke="currentColor"
-                                      >
-                                        <path strokeLinecap="round" strokeLinejoin="round" d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0" />
-                                      </svg>
-                                    </div>
+                                      {`- ${postTimeLabel}`}
+                                    </span>
                                   )}
                                 </div>
 
-                                <p style={{ color: 'grey', margin: 0, fontSize: '0.85rem' }}>@{user?.username}</p>
-                                <p style={{ paddingTop: '0.8rem', margin: 0 }}>{post.body}</p>
-                              </div>
-                            </div>
-
-                            {/* Post Media image strictly constrained */}
-                            {post.media && (
-                              <div className={styles.singleCard__image}>
-                                <img 
-                                  src={`${BASE_URL}/${post.media.replace(/\\/g, '/').replace(/^uploads\//i, '')}`} 
-                                  alt="post-media" 
-                                  onError={(e) => {
-                                    e.target.style.display = 'none';
-                                  }}
-                                />
-                              </div>
-                            )}
-
-                            {/* Options Row with Correct SVGs */}
-                            <div className={styles.optionsContainer}>
-                              {/* Like Action */}
-                              <div 
-                                onClick={async () => {
-                                  await dispatch(incrementLikes({ post_id: post._id }));
-                                  dispatch(getAllposts());
-                                }}
-                                className={styles.singleoption__optioncontainer}
-                              >
-                                <svg 
-                                  xmlns="http://www.w3.org/2000/svg" 
-                                  fill={isLikedByMe ? 'currentColor' : 'none'} 
-                                  viewBox="0 0 24 24" 
-                                  strokeWidth={1.5} 
-                                  stroke="currentColor"
-                                  style={{ color: isLikedByMe ? '#0a66c2' : 'inherit', height: '20px', width: '20px' }}
+                                <div
+                                  style={{ position: 'relative' }}
+                                  onClick={(e) => e.stopPropagation()}
                                 >
-                                  <path strokeLinecap="round" strokeLinejoin="round" d="M6.633 10.25c.806 0 1.533-.446 2.031-1.08a9.041 9.041 0 0 1 2.861-2.4c.723-.384 1.35-.956 1.653-1.715a4.498 4.498 0 0 0 .322-1.672V2.75a.75.75 0 0 1 .75-.75 2.25 2.25 0 0 1 2.25 2.25c0 1.152-.26 2.243-.723 3.218-.266.558.107 1.282.725 1.282m0 0h3.126c1.026 0 1.945.694 2.054 1.715.045.422.068.85.068 1.285a11.95 11.95 0 0 1-2.649 7.521c-.388.482-.987.729-1.605.729H13.48c-.483 0-.964-.078-1.423-.23l-3.114-1.04a4.501 4.501 0 0 0-1.423-.23H5.904m10.598-9.75H14.25M5.904 18.5c.083.205.173.405.27.602.197.4-.078.898-.523.898h-.908c-.889 0-1.713-.518-1.972-1.368a12 12 0 0 1-.521-3.507c0-1.553.295-3.036.831-4.398C3.387 9.953 4.167 9.5 5 9.5h1.053c.472 0 .745.556.5.96a8.958 8.958 0 0 0-1.302 4.665c0 1.194.232 2.333.654 3.375Z" />
-                                </svg>
-                                <p>{likesCount}</p>
+                                  <button
+                                    type="button"
+                                    aria-label="More post options"
+                                    onClick={() =>
+                                      setOpenMenuPostId((prev) =>
+                                        prev === post._id ? null : post._id
+                                      )
+                                    }
+                                    style={{
+                                      width: '32px',
+                                      height: '32px',
+                                      borderRadius: '50%',
+                                      border: 'none',
+                                      background:
+                                        openMenuPostId === post._id
+                                          ? '#f5f4f0'
+                                          : 'transparent',
+                                      color: '#4b5563',
+                                      cursor: 'pointer',
+                                      fontSize: '1.15rem',
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      justifyContent: 'center',
+                                    }}
+                                  >
+                                    •••
+                                  </button>
+
+                                  {openMenuPostId === post._id && (
+                                    <div
+                                      style={{
+                                        position: 'absolute',
+                                        top: '36px',
+                                        right: 0,
+                                        minWidth: '165px',
+                                        background: '#ffffff',
+                                        border: '1px solid #e9e7e2',
+                                        borderRadius: '10px',
+                                        boxShadow: '0 8px 24px rgba(17, 24, 39, 0.12)',
+                                        padding: '6px',
+                                        zIndex: 20,
+                                      }}
+                                    >
+                                      <button
+                                        type="button"
+                                        onClick={async () => {
+                                          const postUrl = `${window.location.origin}/dashboard?postId=${post._id}`;
+                                          await navigator.clipboard?.writeText(postUrl);
+                                          setOpenMenuPostId(null);
+                                        }}
+                                        style={{
+                                          width: '100%',
+                                          padding: '8px 12px',
+                                          border: 'none',
+                                          background: 'transparent',
+                                          borderRadius: '7px',
+                                          textAlign: 'left',
+                                          fontSize: '0.88rem',
+                                          color: '#1f2937',
+                                          cursor: 'pointer',
+                                        }}
+                                      >
+                                        Copy link
+                                      </button>
+
+                                      {isOwner && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setOpenMenuPostId(null);
+                                            setPendingDeletePostId(post._id);
+                                          }}
+                                          style={{
+                                            width: '100%',
+                                            padding: '8px 12px',
+                                            border: 'none',
+                                            background: 'transparent',
+                                            borderRadius: '7px',
+                                            textAlign: 'left',
+                                            fontSize: '0.88rem',
+                                            color: '#dc2626',
+                                            fontWeight: 600,
+                                            cursor: 'pointer',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            gap: '8px',
+                                          }}
+                                        >
+                                          🗑️ Delete post
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
                               </div>
 
-                              {/* Comment Action */}
-                              <div 
-                                onClick={() => {
-                                  dispatch(getAllComments({ post_id: post._id }));
-                                }} 
-                                className={styles.singleoption__optioncontainer}
-                              >
-                                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" style={{ height: '20px', width: '20px' }}>
-                                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 20.25c4.97 0 9-3.694 9-8.25s-4.03-8.25-9-8.25S3 7.444 3 12c0 2.104.859 4.023 2.273 5.48.432.447.74 1.04.586 1.641a4.483 4.483 0 0 1-.923 1.785A5.969 5.969 0 0 0 6 21c1.282 0 2.47-.402 3.445-1.087.81.22 1.668.337 2.555.337Z" />
-                                </svg>
-                                <p>{commentsCount}</p>
-                              </div>
-
-                              {/* Share Action */}
-                              <div 
-                                onClick={async () => {
-                                  const postUrl = `${window.location.origin}/dashboard#${post._id}`;
-                                  if (navigator.share) {
-                                    try {
-                                      await navigator.share({
-                                        title: 'CareerLoop Post',
-                                        text: post.body,
-                                        url: postUrl,
-                                      });
-                                    } catch (err) {}
-                                  } else {
-                                    await navigator.clipboard.writeText(postUrl);
-                                    alert('Post link copied to clipboard!');
-                                  }
-                                }}
-                                className={styles.singleoption__optioncontainer}
-                              >
-                                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" style={{ height: '20px', width: '20px' }}>
-                                  <path strokeLinecap="round" strokeLinejoin="round" d="M7.217 10.907a2.25 2.25 0 1 0 0 2.186m0-2.186c.18.324.283.696.283 1.093s-.103.77-.283 1.093m0-2.186 9.566-5.314m-9.566 7.5 9.566 5.314m0 0a2.25 2.25 0 1 0 3.935 2.186 2.25 2.25 0 0 0-3.935-2.186Zm0-12.814a2.25 2.25 0 1 0 3.933-2.185 2.25 2.25 0 0 0-3.933 2.185Z" />
-                                </svg>
-                              </div>
+                              <p style={{ color: '#6b7280', margin: 0, fontSize: '0.85rem' }}>
+                                @{user?.username}
+                              </p>
+                              <p style={{ paddingTop: '0.8rem', margin: 0 }}>
+                                {post.body}
+                              </p>
                             </div>
                           </div>
-                        );
-                      })
-                    ) : (
-                      <p style={{ color: '#64748b', fontSize: '0.9rem' }}>
+
+                          {renderPostMedia(post)}
+
+                          <div className={styles.optionsContainer}>
+                            <div
+                              onClick={async () => {
+                                await dispatch(incrementLikes({ post_id: post._id }));
+                                dispatch(getAllposts());
+                              }}
+                              className={styles.singleoption__optioncontainer}
+                            >
+                              <svg
+                                xmlns="http://www.w3.org/2000/svg"
+                                fill={isLikedByMe ? 'currentColor' : 'none'}
+                                viewBox="0 0 24 24"
+                                strokeWidth={1.5}
+                                stroke="currentColor"
+                                style={{
+                                  color: isLikedByMe ? '#2563eb' : 'inherit',
+                                  height: '20px',
+                                  width: '20px',
+                                }}
+                              >
+                                <path
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                  d="M6.633 10.25c.806 0 1.533-.446 2.031-1.08a9.041 9.041 0 0 1 2.861-2.4c.723-.384 1.35-.956 1.653-1.715a4.498 4.498 0 0 0 .322-1.672V2.75a.75.75 0 0 1 .75-.75 2.25 2.25 0 0 1 2.25 2.25c0 1.152-.26 2.243-.723 3.218-.266.558.107 1.282.725 1.282m0 0h3.126c1.026 0 1.945.694 2.054 1.715.045.422.068.85.068 1.285a11.95 11.95 0 0 1-2.649 7.521c-.388.482-.987.729-1.605.729H13.48c-.483 0-.964-.078-1.423-.23l-3.114-1.04a4.501 4.501 0 0 0-1.423-.23H5.904m10.598-9.75H14.25M5.904 18.5c.083.205.173.405.27.602.197.4-.078.898-.523.898h-.908c-.889 0-1.713-.518-1.972-1.368a12 12 0 0 1-.521-3.507c0-1.553.295-3.036.831-4.398C3.387 9.953 4.167 9.5 5 9.5h1.053c.472 0 .745.556.5.96a8.958 8.958 0 0 0-1.302 4.665c0 1.194.232 2.333.654 3.375Z"
+                                />
+                              </svg>
+                              <p>{likesCount}</p>
+                            </div>
+
+                            <div
+                              onClick={() => {
+                                dispatch(getAllComments({ post_id: post._id }));
+                              }}
+                              className={styles.singleoption__optioncontainer}
+                            >
+                              <svg
+                                xmlns="http://www.w3.org/2000/svg"
+                                fill="none"
+                                viewBox="0 0 24 24"
+                                strokeWidth={1.5}
+                                stroke="currentColor"
+                                style={{ height: '20px', width: '20px' }}
+                              >
+                                <path
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                  d="M12 20.25c4.97 0 9-3.694 9-8.25s-4.03-8.25-9-8.25S3 7.444 3 12c0 2.104.859 4.023 2.273 5.48.432.447.74 1.04.586 1.641a4.483 4.483 0 0 1-.923 1.785A5.969 5.969 0 0 0 6 21c1.282 0 2.47-.402 3.445-1.087.81.22 1.668.337 2.555.337Z"
+                                />
+                              </svg>
+                              <p>{commentsCount}</p>
+                            </div>
+
+                            <div
+                              onClick={async () => {
+                                const postUrl = `${window.location.origin}/dashboard?postId=${post._id}`;
+                                if (navigator.share) {
+                                  try {
+                                    await navigator.share({
+                                      title: 'CareerLoop Post',
+                                      text: post.body,
+                                      url: postUrl,
+                                    });
+                                  } catch (_) {}
+                                } else {
+                                  await navigator.clipboard.writeText(postUrl);
+                                  alert('Post link copied to clipboard!');
+                                }
+                              }}
+                              className={styles.singleoption__optioncontainer}
+                            >
+                              <svg
+                                xmlns="http://www.w3.org/2000/svg"
+                                fill="none"
+                                viewBox="0 0 24 24"
+                                strokeWidth={1.5}
+                                stroke="currentColor"
+                                style={{ height: '20px', width: '20px' }}
+                              >
+                                <path
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                  d="M7.217 10.907a2.25 2.25 0 1 0 0 2.186m0-2.186c.18.324.283.696.283 1.093s-.103.77-.283 1.093m0-2.186 9.566-5.314m-9.566 7.5 9.566 5.314m0 0a2.25 2.25 0 1 0 3.935 2.186 2.25 2.25 0 0 0-3.935-2.186Zm0-12.814a2.25 2.25 0 1 0 3.933-2.185 2.25 2.25 0 0 0-3.933 2.185Z"
+                                />
+                              </svg>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })
+                  ) : (
+                    <div className={styles.singleCard}>
+                      <p style={{ color: '#6b7280', fontSize: '0.9rem', margin: 0 }}>
                         No posts created by this user yet.
                       </p>
-                    )}
-                  </div>
+                    </div>
+                  )}
                 </div>
+              </div>
 
-              <button
+              <div>
+                <button
                   type="button"
                   onClick={() => router.back()}
                   className={styles.backBtn}
-                  style={{ marginTop: '1.5rem' }}
                 >
                   Back
                 </button>
@@ -675,7 +1209,173 @@ const [expandedProjects, setExpandedProjects] = useState({});
             </div>
           )}
 
-          {/* Comments Modal Overlay */}
+          {pendingDeletePostId && (
+            <div
+              className={styles.modalOverlay}
+              onClick={() => !isDeletingPost && setPendingDeletePostId(null)}
+            >
+              <div
+                className={styles.modalContent}
+                style={{ maxWidth: '400px' }}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <h3 style={{ margin: 0 }}>Delete post?</h3>
+                <p
+                  style={{
+                    margin: 0,
+                    color: '#4b5563',
+                    fontSize: '0.92rem',
+                    lineHeight: 1.5,
+                  }}
+                >
+                  Are you sure you want to permanently remove this post? This action
+                  cannot be undone.
+                </p>
+                <div className={styles.modalActions}>
+                  <button
+                    type="button"
+                    className={styles.cancelBtn}
+                    disabled={isDeletingPost}
+                    onClick={() => setPendingDeletePostId(null)}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isDeletingPost}
+                    onClick={handleConfirmDeletePost}
+                    style={{
+                      background: '#dc2626',
+                      border: 'none',
+                      color: '#fff',
+                      padding: '0.55rem 1.3rem',
+                      borderRadius: '8px',
+                      fontWeight: 600,
+                      cursor: isDeletingPost ? 'not-allowed' : 'pointer',
+                      opacity: isDeletingPost ? 0.7 : 1,
+                    }}
+                  >
+                    {isDeletingPost ? 'Deleting...' : 'Delete'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {lightbox && (
+            <div
+              onClick={() => setLightbox(null)}
+              style={{
+                position: 'fixed',
+                inset: 0,
+                background: 'rgba(17, 24, 39, 0.92)',
+                zIndex: 9999,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                padding: '24px',
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setLightbox(null)}
+                style={{
+                  position: 'fixed',
+                  top: '18px',
+                  right: '22px',
+                  width: '40px',
+                  height: '40px',
+                  borderRadius: '50%',
+                  border: 'none',
+                  background: 'rgba(255,255,255,0.16)',
+                  color: '#fff',
+                  fontSize: '20px',
+                  cursor: 'pointer',
+                }}
+              >
+                ✕
+              </button>
+
+              {lightbox.urls.length > 1 && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setLightbox((prev) => ({
+                      ...prev,
+                      index: (prev.index - 1 + prev.urls.length) % prev.urls.length,
+                    }));
+                  }}
+                  style={{
+                    position: 'fixed',
+                    left: '20px',
+                    width: '44px',
+                    height: '44px',
+                    borderRadius: '50%',
+                    border: 'none',
+                    background: 'rgba(255,255,255,0.16)',
+                    color: '#fff',
+                    fontSize: '22px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  ‹
+                </button>
+              )}
+
+              <img
+                src={lightbox.urls[lightbox.index]}
+                alt={`Photo ${lightbox.index + 1}`}
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  maxWidth: '90vw',
+                  maxHeight: '86vh',
+                  objectFit: 'contain',
+                  borderRadius: '8px',
+                }}
+              />
+
+              {lightbox.urls.length > 1 && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setLightbox((prev) => ({
+                      ...prev,
+                      index: (prev.index + 1) % prev.urls.length,
+                    }));
+                  }}
+                  style={{
+                    position: 'fixed',
+                    right: '20px',
+                    width: '44px',
+                    height: '44px',
+                    borderRadius: '50%',
+                    border: 'none',
+                    background: 'rgba(255,255,255,0.16)',
+                    color: '#fff',
+                    fontSize: '22px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  ›
+                </button>
+              )}
+
+              <div
+                style={{
+                  position: 'fixed',
+                  bottom: '18px',
+                  color: '#e5e7eb',
+                  fontSize: '0.9rem',
+                  fontWeight: 600,
+                }}
+              >
+                {lightbox.index + 1} / {lightbox.urls.length}
+              </div>
+            </div>
+          )}
+
           {postsState.postId !== '' && (
             <div
               onClick={() => dispatch(resetpostId())}
@@ -717,33 +1417,58 @@ const [expandedProjects, setExpandedProjects] = useState({});
                 </div>
 
                 <div className={styles.commentsList}>
-                  {postsState.comments && postsState.comments.length > 0 ? (
-                    postsState.comments.map((comm) => (
-                      <div key={comm._id} className={styles.singleCommentItem}>
-                        <img
-                          src={`${BASE_URL}/${comm.userId?.profilepicture || 'default.jpg'}`}
-                          alt="avatar"
-                          className={styles.commentUserAvatar}
-                          onError={(e) => {
-                            e.target.onerror = null;
-                            e.target.src = `${BASE_URL}/default.jpg`;
-                          }}
-                        />
-                        <div className={styles.commentContentBubble}>
-                          <div className={styles.commentUserInfo}>
-                            <span className={styles.commentUserName}>
-                              {comm.userId?.name || 'User'}
-                            </span>
-                            <span className={styles.commentUserHandle}>
-                              @{comm.userId?.username?.trim()}
-                            </span>
+                  {commentsList.length > 0 ? (
+                    commentsList.map((comm, idx) => {
+                      const rawPic =
+                        comm.userId?.profilepicture || comm.userId?.profilePicture;
+                      const commAvatar = rawPic
+                        ? buildAssetUrl(rawPic)
+                        : DEFAULT_AVATAR;
+                      const commentTimeLabel = formatPostTime(comm.createdAt);
+                      const commentTimeTitle = comm.createdAt
+                        ? new Date(comm.createdAt).toLocaleString('en-IN')
+                        : '';
+
+                      return (
+                        <div
+                          key={comm._id || idx}
+                          className={styles.singleCommentItem}
+                        >
+                          <img
+                            src={commAvatar}
+                            alt="avatar"
+                            className={styles.commentUserAvatar}
+                            onError={(e) => {
+                              e.currentTarget.onerror = null;
+                              e.currentTarget.src = DEFAULT_AVATAR;
+                            }}
+                          />
+                          <div className={styles.commentContentBubble}>
+                            <div className={styles.commentUserInfo}>
+                              <span className={styles.commentUserName}>
+                                {comm.userId?.name || 'User'}
+                              </span>
+                              {comm.userId?.username && (
+                                <span className={styles.commentUserHandle}>
+                                  @{comm.userId.username.trim()}
+                                </span>
+                              )}
+                              {commentTimeLabel && (
+                                <span
+                                  title={commentTimeTitle}
+                                  style={{ color: '#6b7280', fontSize: '0.75rem' }}
+                                >
+                                  {`- ${commentTimeLabel}`}
+                                </span>
+                              )}
+                            </div>
+                            <p className={styles.commentBodyText}>
+                              {comm.comment || comm.commentBody || comm.body}
+                            </p>
                           </div>
-                          <p className={styles.commentBodyText}>
-                            {comm.comment || comm.body}
-                          </p>
                         </div>
-                      </div>
-                    ))
+                      );
+                    })
                   ) : (
                     <p className={styles.noCommentsText}>No comments yet.</p>
                   )}

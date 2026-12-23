@@ -1,3 +1,5 @@
+import mongoose from "mongoose";
+import jwt from "jsonwebtoken";
 import Message from "../models/message.model.js";
 import Profile from "../models/profile.model.js";
 import User from "../models/user.model.js";
@@ -7,19 +9,42 @@ import { areUsersConnected } from "../utils/areUsersConnected.js";
 const extractToken = (req) =>
   req.query?.token ||
   req.body?.token ||
-  req.headers?.authorization?.replace(/^Bearer\s+/i, "") ||
+  req.headers?.authorization?.replace(/^Bearer\s+/i, "").trim() ||
   "";
+
+// Resolves the authenticated user via JWT first, then falls back to legacy DB token
+const findAuthenticatedUser = async (req) => {
+  const token = extractToken(req);
+  if (!token) {
+    return { error: { status: 401, message: "Authentication token is required" } };
+  }
+
+  // 1. Try JWT verification (matches Authorization: Bearer <jwt>)
+  try {
+    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    const userId = decoded?.id || decoded?._id || decoded?.userId;
+    if (userId && mongoose.isValidObjectId(userId)) {
+      const user = await User.findById(userId).select("_id");
+      if (user) return { user };
+    }
+  } catch (_) {
+    // Not a valid/current JWT; fall through to DB token lookup if used
+  }
+
+  // 2. Fallback for opaque/stored User.token sessions
+  const dbUser = await User.findOne({ token }).select("_id");
+  if (!dbUser) {
+    return { error: { status: 401, message: "Invalid user session" } };
+  }
+
+  return { user: dbUser };
+};
 
 export const getConnectedUsers = async (req, res) => {
   try {
-    const token = extractToken(req);
-    if (!token) {
-      return res.status(401).json({ message: "Authentication token is required" });
-    }
-
-    const currentUser = await User.findOne({ token }).select("_id");
-    if (!currentUser) {
-      return res.status(404).json({ message: "User not found" });
+    const { user: currentUser, error } = await findAuthenticatedUser(req);
+    if (error) {
+      return res.status(error.status).json({ message: error.message });
     }
 
     // Backfill any already-accepted ConnectionRequest records into Profile.connections
@@ -93,15 +118,13 @@ export const getConnectedUsers = async (req, res) => {
 export const getChatHistory = async (req, res) => {
   try {
     const { otherUserId } = req.params;
-    const token = extractToken(req);
-
-    if (!token) {
-      return res.status(401).json({ message: "Authentication token is required" });
+    if (!mongoose.isValidObjectId(otherUserId)) {
+      return res.status(400).json({ message: "Invalid user ID" });
     }
 
-    const currentUser = await User.findOne({ token }).select("_id");
-    if (!currentUser) {
-      return res.status(404).json({ message: "User not found" });
+    const { user: currentUser, error } = await findAuthenticatedUser(req);
+    if (error) {
+      return res.status(error.status).json({ message: error.message });
     }
 
     const connected = await areUsersConnected(currentUser._id, otherUserId);
@@ -132,15 +155,13 @@ export const getChatHistory = async (req, res) => {
 export const deleteMessage = async (req, res) => {
   try {
     const { messageId } = req.params;
-    const token = extractToken(req);
-
-    if (!token) {
-      return res.status(401).json({ message: "Authentication token is required" });
+    if (!mongoose.isValidObjectId(messageId)) {
+      return res.status(400).json({ message: "Invalid message ID" });
     }
 
-    const currentUser = await User.findOne({ token }).select("_id");
-    if (!currentUser) {
-      return res.status(404).json({ message: "User not found" });
+    const { user: currentUser, error } = await findAuthenticatedUser(req);
+    if (error) {
+      return res.status(error.status).json({ message: error.message });
     }
 
     const msg = await Message.findById(messageId);

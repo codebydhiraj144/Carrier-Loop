@@ -1,8 +1,19 @@
+import mongoose from "mongoose";
 import User from "../models/user.model.js";
 import Post from "../models/posts.model.js";
 import Comment from "../models/comments.model.js";
 import Profile from "../models/profile.model.js";
 import { createNotification } from "../utils/createNotification.js";
+
+const getAuthUserId = (req) =>
+  req.user?._id || req.user?.id || req.userId || null;
+
+const normalizeMediaList = (post) => {
+  if (Array.isArray(post?.mediaList) && post.mediaList.length > 0) {
+    return post.mediaList.filter(Boolean);
+  }
+  return post?.media ? [post.media] : [];
+};
 
 export const activecheck = async (req, res) => {
   return res.status(200).json({ message: "RUNNING" });
@@ -10,33 +21,55 @@ export const activecheck = async (req, res) => {
 
 export const createPost = async (req, res) => {
   try {
-    const { token, body } = req.body || {};
-
-    if (!token) {
-      return res.status(400).json({ message: "Token is required" });
+    const authUserId = getAuthUserId(req);
+    if (!authUserId) {
+      return res.status(401).json({ message: "Authentication required." });
     }
 
-    const user = await User.findOne({ token }).select("_id name");
+    const user = await User.findById(authUserId).select(
+      "_id name username profilepicture"
+    );
     if (!user) {
       return res.status(404).json({ message: "User not found" });
     }
 
-    const post = new Post({
+    const body = (req.body?.body ?? "").trim();
+
+    const uploadedFiles = Array.isArray(req.files)
+      ? req.files
+      : req.file
+      ? [req.file]
+      : [];
+
+    const mediaList = uploadedFiles.map((f) => f.filename).filter(Boolean);
+    const media = mediaList[0] || "";
+    const firstFile = uploadedFiles[0];
+    const filetype = firstFile?.mimetype
+      ? firstFile.mimetype.split("/")[1]
+      : "";
+
+    if (!body && mediaList.length === 0) {
+      return res
+        .status(400)
+        .json({ message: "Post text or media is required." });
+    }
+
+    const post = await Post.create({
       userId: user._id,
-      body: body || "",
-      media: req.file ? req.file.filename : "",
-      filetype: req.file ? req.file.mimetype.split("/")[1] : "",
+      body,
+      media,
+      mediaList,
+      filetype,
       likes: [],
     });
 
-    await post.save();
-
-    // Notify accepted connections about the new post
-    const authorProfile = await Profile.findOne({ userId: user._id }).select("connections");
+    const authorProfile = await Profile.findOne({ userId: user._id }).select(
+      "connections"
+    );
     const connectionIds = authorProfile?.connections || [];
 
     if (connectionIds.length > 0) {
-      await Promise.all(
+      const results = await Promise.allSettled(
         connectionIds.map((connUserId) =>
           createNotification({
             recipientId: connUserId,
@@ -48,10 +81,28 @@ export const createPost = async (req, res) => {
           })
         )
       );
+
+      results.forEach((result) => {
+        if (result.status === "rejected") {
+          console.error("NEW_POST notification failed:", result.reason);
+        }
+      });
     }
 
-    return res.status(201).json({ message: "Post created successfully", post });
+    const createdPost = post.toObject();
+    createdPost.userId = {
+      _id: user._id,
+      name: user.name,
+      username: user.username,
+      profilepicture: user.profilepicture,
+    };
+    createdPost.userProfile = authorProfile || null;
+
+    return res
+      .status(201)
+      .json({ message: "Post created successfully", post: createdPost });
   } catch (error) {
+    console.error("Backend createPost crash:", error);
     return res.status(500).json({ message: error.message });
   }
 };
@@ -60,18 +111,23 @@ export const getAllPosts = async (req, res) => {
   try {
     const posts = await Post.find()
       .populate("userId", "name username email profilepicture")
-      .populate("comments") // 👈 Populates virtual comment count
+      .populate("comments")
       .sort({ createdAt: -1 });
 
     const userIds = posts.map((p) => p.userId?._id).filter(Boolean);
     const profiles = await Profile.find({ userId: { $in: userIds } });
-    const profileMap = new Map(profiles.map((prof) => [String(prof.userId), prof]));
+    const profileMap = new Map(
+      profiles.map((prof) => [String(prof.userId), prof])
+    );
 
     const enrichedPosts = posts.map((post) => {
       const obj = post.toObject();
-      const prof = obj.userId?._id ? profileMap.get(String(obj.userId._id)) : null;
+      const prof = obj.userId?._id
+        ? profileMap.get(String(obj.userId._id))
+        : null;
       return {
         ...obj,
+        mediaList: normalizeMediaList(obj),
         userProfile: prof || null,
       };
     });
@@ -83,25 +139,26 @@ export const getAllPosts = async (req, res) => {
 };
 
 export const deletePost = async (req, res) => {
-  const { token, post_id } = req.body || {};
+  const post_id = req.body?.post_id || req.body?.postId;
 
   try {
-    if (!token || !post_id) {
-      return res.status(400).json({ message: "Token and post_id are required" });
+    const userId = getAuthUserId(req);
+    if (!userId) {
+      return res.status(401).json({ message: "Authentication required." });
+    }
+    if (!post_id || !mongoose.Types.ObjectId.isValid(post_id)) {
+      return res.status(400).json({ message: "Valid post_id is required" });
     }
 
-    const user = await User.findOne({ token }).select("_id");
-    if (!user) {
-      return res.status(404).json({ message: "User not found" });
-    }
-
-    const post = await Post.findOne({ _id: post_id });
+    const post = await Post.findById(post_id);
     if (!post) {
       return res.status(404).json({ message: "Post not found" });
     }
 
-    if (post.userId.toString() !== user._id.toString()) {
-      return res.status(401).json({ message: "Unauthorized to delete this post" });
+    if (post.userId.toString() !== userId.toString()) {
+      return res
+        .status(403)
+        .json({ message: "Unauthorized to delete this post" });
     }
 
     await Post.deleteOne({ _id: post_id });
@@ -112,19 +169,30 @@ export const deletePost = async (req, res) => {
 };
 
 export const commentPost = async (req, res) => {
-  const { token, post_id, commentBody, parentCommentId } = req.body || {};
+  const { commentBody, parentCommentId } = req.body || {};
+  const post_id = req.body?.post_id || req.body?.postId;
 
   try {
-    if (!token || !post_id || !commentBody) {
-      return res.status(400).json({ message: "All fields are required" });
+    const userId = getAuthUserId(req);
+    if (!userId) {
+      return res.status(401).json({ message: "Authentication required." });
+    }
+    if (
+      !post_id ||
+      !mongoose.Types.ObjectId.isValid(post_id) ||
+      !commentBody?.trim()
+    ) {
+      return res
+        .status(400)
+        .json({ message: "Valid post_id and commentBody are required" });
     }
 
-    const user = await User.findOne({ token }).select("_id name");
+    const user = await User.findById(userId).select("_id name");
     if (!user) {
       return res.status(404).json({ message: "User not found" });
     }
 
-    const post = await Post.findOne({ _id: post_id });
+    const post = await Post.findById(post_id);
     if (!post) {
       return res.status(404).json({ message: "Post not found" });
     }
@@ -132,14 +200,14 @@ export const commentPost = async (req, res) => {
     const comment = new Comment({
       userId: user._id,
       postId: post._id,
-      body: commentBody, // 👈 Matches body in CommentSchema
-      comment: commentBody, // 👈 Covers both frontend expectations
+      body: commentBody.trim(),
+      comment: commentBody.trim(),
     });
 
     await comment.save();
 
     let parentComment = null;
-    if (parentCommentId) {
+    if (parentCommentId && mongoose.Types.ObjectId.isValid(parentCommentId)) {
       parentComment = await Comment.findById(parentCommentId).select("userId");
     }
 
@@ -170,7 +238,9 @@ export const commentPost = async (req, res) => {
       });
     }
 
-    return res.status(201).json({ message: "Comment created successfully", comment });
+    return res
+      .status(201)
+      .json({ message: "Comment created successfully", comment });
   } catch (error) {
     console.error("Backend commentPost crash:", error);
     return res.status(500).json({ message: error.message });
@@ -178,11 +248,13 @@ export const commentPost = async (req, res) => {
 };
 
 export const getCommentsByPost = async (req, res) => {
-  const { post_id } = req.query;
+  const post_id = req.query?.post_id || req.query?.postId;
 
   try {
-    if (!post_id) {
-      return res.status(400).json({ message: "post_id query parameter is required" });
+    if (!post_id || !mongoose.Types.ObjectId.isValid(post_id)) {
+      return res
+        .status(400)
+        .json({ message: "Valid post_id query parameter is required" });
     }
 
     const comments = await Comment.find({ postId: post_id })
@@ -191,11 +263,15 @@ export const getCommentsByPost = async (req, res) => {
 
     const userIds = comments.map((c) => c.userId?._id).filter(Boolean);
     const profiles = await Profile.find({ userId: { $in: userIds } });
-    const profileMap = new Map(profiles.map((prof) => [String(prof.userId), prof]));
+    const profileMap = new Map(
+      profiles.map((prof) => [String(prof.userId), prof])
+    );
 
     const enrichedComments = comments.map((comm) => {
       const obj = comm.toObject();
-      const prof = obj.userId?._id ? profileMap.get(String(obj.userId._id)) : null;
+      const prof = obj.userId?._id
+        ? profileMap.get(String(obj.userId._id))
+        : null;
       return {
         ...obj,
         userProfile: prof || null,
@@ -209,21 +285,26 @@ export const getCommentsByPost = async (req, res) => {
 };
 
 export const deleteComment = async (req, res) => {
-  const { token, comment_id } = req.body || {};
+  const comment_id = req.body?.comment_id || req.body?.commentId;
 
   try {
-    const user = await User.findOne({ token }).select("_id");
-    if (!user) {
-      return res.status(404).json({ message: "User not found" });
+    const userId = getAuthUserId(req);
+    if (!userId) {
+      return res.status(401).json({ message: "Authentication required." });
+    }
+    if (!comment_id || !mongoose.Types.ObjectId.isValid(comment_id)) {
+      return res.status(400).json({ message: "Valid comment_id is required" });
     }
 
-    const comment = await Comment.findOne({ _id: comment_id });
+    const comment = await Comment.findById(comment_id);
     if (!comment) {
       return res.status(404).json({ message: "Comment not found" });
     }
 
-    if (comment.userId.toString() !== user._id.toString()) {
-      return res.status(401).json({ message: "Unauthorized to delete this comment" });
+    if (comment.userId.toString() !== userId.toString()) {
+      return res
+        .status(403)
+        .json({ message: "Unauthorized to delete this comment" });
     }
 
     await Comment.deleteOne({ _id: comment_id });
@@ -234,26 +315,28 @@ export const deleteComment = async (req, res) => {
 };
 
 export const incrementLikes = async (req, res) => {
-  const { token, post_id } = req.body || {};
+  const post_id = req.body?.post_id || req.body?.postId;
 
   try {
-    if (!token || !post_id) {
-      return res.status(400).json({ message: "Token and post_id are required" });
+    const userId = getAuthUserId(req);
+    if (!userId) {
+      return res.status(401).json({ message: "Authentication required." });
+    }
+    if (!post_id || !mongoose.Types.ObjectId.isValid(post_id)) {
+      return res.status(400).json({ message: "Valid post_id is required" });
     }
 
-    const user = await User.findOne({ token }).select("_id name");
+    const user = await User.findById(userId).select("_id name");
     if (!user) {
       return res.status(404).json({ message: "User not found" });
     }
 
-    // Check if the user has already liked this post
     const existingPost = await Post.findOne({ _id: post_id, likes: user._id });
 
     let updatedPost;
     let isLiked = false;
 
     if (existingPost) {
-      // Unlike: atomically remove the user's ID
       updatedPost = await Post.findByIdAndUpdate(
         post_id,
         { $pull: { likes: user._id } },
@@ -261,7 +344,6 @@ export const incrementLikes = async (req, res) => {
       );
       isLiked = false;
     } else {
-      // Like: atomically insert the user's ID
       updatedPost = await Post.findByIdAndUpdate(
         post_id,
         { $addToSet: { likes: user._id } },
@@ -297,14 +379,19 @@ export const incrementLikes = async (req, res) => {
 };
 
 export const sharePost = async (req, res) => {
-  const { token, post_id, body } = req.body || {};
+  const { body } = req.body || {};
+  const post_id = req.body?.post_id || req.body?.postId;
 
   try {
-    if (!token || !post_id) {
-      return res.status(400).json({ message: "Token and post_id are required" });
+    const userId = getAuthUserId(req);
+    if (!userId) {
+      return res.status(401).json({ message: "Authentication required." });
+    }
+    if (!post_id || !mongoose.Types.ObjectId.isValid(post_id)) {
+      return res.status(400).json({ message: "Valid post_id is required" });
     }
 
-    const user = await User.findOne({ token }).select("_id name");
+    const user = await User.findById(userId).select("_id name");
     if (!user) {
       return res.status(404).json({ message: "User not found" });
     }
@@ -314,10 +401,13 @@ export const sharePost = async (req, res) => {
       return res.status(404).json({ message: "Original post not found" });
     }
 
+    const sharedMediaList = normalizeMediaList(originalPost);
+
     const sharedPost = new Post({
       userId: user._id,
       body: body || originalPost.body || "",
-      media: originalPost.media || "",
+      media: sharedMediaList[0] || "",
+      mediaList: sharedMediaList,
       filetype: originalPost.filetype || "",
       likes: [],
     });

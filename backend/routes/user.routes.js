@@ -1,9 +1,15 @@
 import multer from "multer";
 import { Router } from "express";
-import { getSuggestedConnections } from "../controllers/user.controller.js";
+import { requireAuth } from "../middleware/auth.js";
 import {
   register,
   login,
+  googleAuth, // Verifies Google ID token + email_verified on backend
+  sendVerificationCode, // Sends/resends 6-digit email verification OTP
+  verifyEmailCode, // Verifies 6-digit email OTP and sets isVerified: true
+  forgotPassword, // Sends 6-digit password reset OTP
+  resetPassword, // Validates OTP, updates password, revokes old JWTs
+  logout,
   uploadprofilepicture,
   update_profile_picture,
   update_cover_picture,
@@ -16,54 +22,50 @@ import {
   getMyConnectionRequests,
   whatAreMyConnections,
   acceptConnectionRequest,
+  getSuggestedConnections,
   getUserProfileAndUserBasedUsername,
 } from "../controllers/user.controller.js";
 
 const router = Router();
 
+// Configure local disk storage for profile and cover uploads
 const storage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    cb(null, "uploads/");
-  },
-  filename: (req, file, cb) => {
-    cb(null, `${Date.now()}-${file.originalname}`);
-  },
+  destination: (req, file, cb) => cb(null, "uploads/"),
+  filename: (req, file, cb) => cb(null, `${Date.now()}-${file.originalname}`),
 });
-
 const upload = multer({ storage });
 
-router.route("/register").post(register);
-router.route("/login").post(login);
-router.route("/user_update").post(updateUserProfile);
-router.route("/update_profile_picture").post(
-  upload.single("profile_picture"),
-  update_profile_picture
-);
-router.route("/upload_profile_picture").post(
-  upload.single("profile_picture"),
-  uploadprofilepicture
-);
+// --- Authentication & OTP routes ---
+router.post("/register", register);
+router.post("/login", login);
+router.post("/google-login", googleAuth);
+router.post("/send-verification-code", sendVerificationCode);
+router.post("/verify-email", verifyEmailCode);
+router.post("/forgot-password", forgotPassword);
+router.post("/reset-password", resetPassword);
+router.post("/logout", requireAuth, logout);
 
-// Support all endpoint variations for fetching current user + profile
-router.route("/get_user_and_profile").get(getUserAndProfile);
-router.route("/get_user_and_profile_info").get(getUserAndProfile);
-router.route("/user/get_user_and_profile").get(getUserAndProfile);
+// --- Account & media update routes ---
+router.post("/user_update", requireAuth, updateUserProfile);
+router.post("/update_profile_picture", requireAuth, upload.single("profile_picture"), update_profile_picture);
+router.post("/upload_profile_picture", requireAuth, upload.single("profile_picture"), uploadprofilepicture);
+router.post("/update_cover_picture", requireAuth, upload.single("cover_picture"), update_cover_picture);
 
-router.route("/update_profile_data").post(updateProfileData);
-router.route("/user/get_all_users").get(getAllUserProfile);
-router.route("/user/download_resume").get(downloadProfile);
-router.route("/user/send_connection_request").post(sendConnectionRequest);
-router.route("/user/getConnectionRequests").get(getMyConnectionRequests);
-router.route("/user/user_connection_request").get(whatAreMyConnections);
-router.route("/user/accept_connection_request").post(acceptConnectionRequest);
-router
-  .route("/user/get_user_profile_and_user_based_username")
-  .get(getUserProfileAndUserBasedUsername);
-router
-  .route("/update_cover_picture")
-  .post(upload.single("cover_picture"), update_cover_picture);
+// --- Profile read/write & resume export routes ---
+router.get("/get_user_and_profile", requireAuth, getUserAndProfile);
+router.get("/get_user_and_profile_info", requireAuth, getUserAndProfile);
+router.get("/user/get_user_and_profile", requireAuth, getUserAndProfile);
 
-// Matches the /user/ pattern used by your other user/connection endpoints
-router.route("/user/suggested_connections").get(getSuggestedConnections);
+router.post("/update_profile_data", requireAuth, updateProfileData);
+router.get("/user/get_all_users", getAllUserProfile);
+router.get("/user/download_resume", downloadProfile);
+router.get("/user/get_user_profile_and_user_based_username", getUserProfileAndUserBasedUsername);
+
+// --- Connection & networking routes ---
+router.post("/user/send_connection_request", requireAuth, sendConnectionRequest);
+router.get("/user/getConnectionRequests", requireAuth, getMyConnectionRequests);
+router.get("/user/user_connection_request", requireAuth, whatAreMyConnections);
+router.post("/user/accept_connection_request", requireAuth, acceptConnectionRequest);
+router.get("/user/suggested_connections", requireAuth, getSuggestedConnections);
 
 export default router;

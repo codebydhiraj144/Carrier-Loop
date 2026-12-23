@@ -1,17 +1,5 @@
 import Job from "../models/job.model.js";
-import User from "../models/user.model.js";
 import Profile from "../models/profile.model.js";
-
-const extractToken = (req) =>
-  req.query?.token ||
-  req.body?.token ||
-  req.headers?.authorization?.replace(/^Bearer\s+/i, "") ||
-  "";
-
-const getUserFromToken = async (token) => {
-  if (!token) return null;
-  return await User.findOne({ token });
-};
 
 export const createJob = async (req, res) => {
   try {
@@ -27,21 +15,7 @@ export const createJob = async (req, res) => {
       description,
     } = req.body;
 
-    const token = extractToken(req);
-    if (!token) {
-      return res.status(401).json({ message: "Authentication token is required" });
-    }
-
-    const user = await getUserFromToken(token);
-    if (!user) {
-      return res.status(404).json({ message: "User not found" });
-    }
-
-    if (user.role !== "recruiter") {
-      return res.status(403).json({ message: "Only recruiters can post jobs" });
-    }
-
-    const finalCompany = (company || user.companyName || "").trim();
+    const finalCompany = (company || req.user.companyName || "").trim();
     if (!title?.trim() || !finalCompany || !description?.trim()) {
       return res.status(400).json({
         message: "Job title, company name, and description are required",
@@ -57,7 +31,7 @@ export const createJob = async (req, res) => {
           .filter(Boolean)
       : [];
 
-    const newJob = new Job({
+    const newJob = await Job.create({
       title: title.trim(),
       company: finalCompany,
       location: (location || "Remote").trim(),
@@ -67,10 +41,8 @@ export const createJob = async (req, res) => {
       stipendOrSalary: (stipendOrSalary || "").trim(),
       requiredSkills: normalizedSkills,
       description: description.trim(),
-      postedBy: user._id,
+      postedBy: req.user._id,
     });
-
-    await newJob.save();
 
     return res.status(201).json({
       message: "Job posted successfully",
@@ -83,17 +55,7 @@ export const createJob = async (req, res) => {
 
 export const getRecruiterJobs = async (req, res) => {
   try {
-    const token = extractToken(req);
-    if (!token) {
-      return res.status(401).json({ message: "Authentication token is required" });
-    }
-
-    const user = await getUserFromToken(token);
-    if (!user) {
-      return res.status(404).json({ message: "User not found" });
-    }
-
-    const jobs = await Job.find({ postedBy: user._id }).sort({ createdAt: -1 });
+    const jobs = await Job.find({ postedBy: req.user._id }).sort({ createdAt: -1 });
     return res.status(200).json({ jobs });
   } catch (error) {
     return res.status(500).json({ message: error.message });
@@ -133,19 +95,9 @@ export const updateJobStatus = async (req, res) => {
   try {
     const { jobId } = req.params;
     const { status } = req.body;
-    const token = extractToken(req);
-
-    if (!token) {
-      return res.status(401).json({ message: "Authentication token is required" });
-    }
 
     if (!["Open", "Closed"].includes(status)) {
       return res.status(400).json({ message: "Status must be Open or Closed" });
-    }
-
-    const user = await getUserFromToken(token);
-    if (!user) {
-      return res.status(404).json({ message: "User not found" });
     }
 
     const job = await Job.findById(jobId);
@@ -153,7 +105,7 @@ export const updateJobStatus = async (req, res) => {
       return res.status(404).json({ message: "Job not found" });
     }
 
-    if (job.postedBy.toString() !== user._id.toString()) {
+    if (job.postedBy.toString() !== req.user._id.toString()) {
       return res.status(403).json({ message: "Not authorized to update this job" });
     }
 
@@ -172,23 +124,12 @@ export const updateJobStatus = async (req, res) => {
 export const deleteJob = async (req, res) => {
   try {
     const { jobId } = req.params;
-    const token = extractToken(req);
-
-    if (!token) {
-      return res.status(401).json({ message: "Authentication token is required" });
-    }
-
-    const user = await getUserFromToken(token);
-    if (!user) {
-      return res.status(404).json({ message: "User not found" });
-    }
-
     const job = await Job.findById(jobId);
     if (!job) {
       return res.status(404).json({ message: "Job not found" });
     }
 
-    if (job.postedBy.toString() !== user._id.toString()) {
+    if (job.postedBy.toString() !== req.user._id.toString()) {
       return res.status(403).json({ message: "Not authorized to delete this job" });
     }
 
@@ -202,19 +143,8 @@ export const deleteJob = async (req, res) => {
 export const toggleSavedJob = async (req, res) => {
   try {
     const { jobId } = req.body;
-    const token = extractToken(req);
-
-    if (!token) {
-      return res.status(401).json({ message: "Authentication token is required" });
-    }
-
     if (!jobId) {
       return res.status(400).json({ message: "Job ID is required" });
-    }
-
-    const user = await getUserFromToken(token);
-    if (!user) {
-      return res.status(404).json({ message: "User not found" });
     }
 
     const job = await Job.findById(jobId);
@@ -222,7 +152,7 @@ export const toggleSavedJob = async (req, res) => {
       return res.status(404).json({ message: "Job not found" });
     }
 
-    const profile = await Profile.findOne({ userId: user._id });
+    const profile = await Profile.findOne({ userId: req.user._id });
     if (!profile) {
       return res.status(404).json({ message: "Profile not found" });
     }
@@ -235,13 +165,9 @@ export const toggleSavedJob = async (req, res) => {
       (id) => id.toString() === jobId.toString()
     );
 
-    if (alreadySaved) {
-      profile.savedJobs = profile.savedJobs.filter(
-        (id) => id.toString() !== jobId.toString()
-      );
-    } else {
-      profile.savedJobs.push(jobId);
-    }
+    profile.savedJobs = alreadySaved
+      ? profile.savedJobs.filter((id) => id.toString() !== jobId.toString())
+      : [...profile.savedJobs, jobId];
 
     await profile.save();
 
@@ -256,18 +182,7 @@ export const toggleSavedJob = async (req, res) => {
 
 export const getSavedJobs = async (req, res) => {
   try {
-    const token = extractToken(req);
-
-    if (!token) {
-      return res.status(401).json({ message: "Authentication token is required" });
-    }
-
-    const user = await getUserFromToken(token);
-    if (!user) {
-      return res.status(404).json({ message: "User not found" });
-    }
-
-    const profile = await Profile.findOne({ userId: user._id }).populate({
+    const profile = await Profile.findOne({ userId: req.user._id }).populate({
       path: "savedJobs",
       populate: { path: "postedBy", select: "name username companyName" },
     });
@@ -277,10 +192,7 @@ export const getSavedJobs = async (req, res) => {
     }
 
     const validSavedJobs = (profile.savedJobs || []).filter(Boolean);
-
-    return res.status(200).json({
-      savedJobs: validSavedJobs,
-    });
+    return res.status(200).json({ savedJobs: validSavedJobs });
   } catch (error) {
     return res.status(500).json({ message: error.message });
   }

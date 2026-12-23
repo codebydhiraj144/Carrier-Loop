@@ -7,12 +7,8 @@ import {
 
 const router = Router();
 
-// Matches frontend GET /connections?token=... and GET /messages/connections?token=...
 router.get("/connections", getConnectedUsers);
-router.get("/messages/connections", getConnectedUsers);
-
-// Matches chat history fetch and delete for a message
-router.get("/messages/:otherUserId", getChatHistory);
-router.delete("/messages/:messageId", deleteMessage);
+router.get("/:otherUserId", getChatHistory);
+router.delete("/:messageId", deleteMessage);
 
 export default router;

@@ -1,27 +1,51 @@
 import { Server } from "socket.io";
+import mongoose from "mongoose";
+import jwt from "jsonwebtoken";
 import Message from "../models/message.model.js";
 import User from "../models/user.model.js";
 import { areUsersConnected } from "../utils/areUsersConnected.js";
 
 const onlineUsers = new Map(); // userId -> Set(socketId)
+const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN || "http://localhost:3000";
 
 const emitOnlineUsers = (io) => {
   io.emit("online_users", Array.from(onlineUsers.keys()));
 };
 
+// [CHANGE] Resolves socket user via JWT first, then falls back to DB token lookup
+const resolveSocketUser = async (token) => {
+  const cleanToken = String(token || "").trim();
+  if (!cleanToken) return null;
+
+  try {
+    const decoded = jwt.verify(cleanToken, process.env.JWT_SECRET);
+    const userId = decoded?.id || decoded?._id || decoded?.userId;
+    if (userId && mongoose.isValidObjectId(userId)) {
+      const jwtUser = await User.findById(userId).select("_id");
+      if (jwtUser) return jwtUser;
+    }
+  } catch (_) {
+    // Not a valid/current JWT; fall through to opaque DB token lookup
+  }
+
+  return User.findOne({ token: cleanToken }).select("_id");
+};
+
 export const initChatSocket = (httpServer) => {
   const io = new Server(httpServer, {
+    // [CHANGE] Match Express CORS with credentials support
     cors: {
-      origin: "*",
+      origin: CLIENT_ORIGIN,
       methods: ["GET", "POST"],
+      credentials: true,
     },
   });
 
   io.on("connection", (socket) => {
-    socket.on("register_user", async ({ token }) => {
+    socket.on("register_user", async ({ token } = {}) => {
       try {
-        if (!token) return;
-        const user = await User.findOne({ token }).select("_id");
+        const socketToken = token || socket.handshake?.auth?.token;
+        const user = await resolveSocketUser(socketToken);
         if (!user) return;
 
         const userIdStr = String(user._id);
@@ -38,17 +62,24 @@ export const initChatSocket = (httpServer) => {
       }
     });
 
-    socket.on("send_message", async ({ token, receiverId, text }) => {
+    socket.on("send_message", async ({ token, receiverId, text } = {}) => {
       try {
         const cleanText = (text || "").trim();
-        if (!token || !receiverId || !cleanText) {
+        const socketToken = token || socket.handshake?.auth?.token;
+
+        if (!socketToken || !receiverId || !cleanText) {
           socket.emit("message_error", {
             message: "Receiver and message text are required",
           });
           return;
         }
 
-        const sender = await User.findOne({ token }).select("_id");
+        if (!mongoose.isValidObjectId(receiverId)) {
+          socket.emit("message_error", { message: "Invalid receiver ID" });
+          return;
+        }
+
+        const sender = await resolveSocketUser(socketToken);
         if (!sender) {
           socket.emit("message_error", { message: "Invalid user session" });
           return;
@@ -75,10 +106,14 @@ export const initChatSocket = (httpServer) => {
       }
     });
 
-    socket.on("mark_seen", async ({ token, senderId }) => {
+    socket.on("mark_seen", async ({ token, senderId } = {}) => {
       try {
-        if (!token || !senderId) return;
-        const receiver = await User.findOne({ token }).select("_id");
+        const socketToken = token || socket.handshake?.auth?.token;
+        if (!socketToken || !senderId || !mongoose.isValidObjectId(senderId)) {
+          return;
+        }
+
+        const receiver = await resolveSocketUser(socketToken);
         if (!receiver) return;
 
         await Message.updateMany(
@@ -94,10 +129,14 @@ export const initChatSocket = (httpServer) => {
       }
     });
 
-    socket.on("delete_message", async ({ token, messageId }) => {
+    socket.on("delete_message", async ({ token, messageId } = {}) => {
       try {
-        if (!token || !messageId) return;
-        const user = await User.findOne({ token }).select("_id");
+        const socketToken = token || socket.handshake?.auth?.token;
+        if (!socketToken || !messageId || !mongoose.isValidObjectId(messageId)) {
+          return;
+        }
+
+        const user = await resolveSocketUser(socketToken);
         if (!user) return;
 
         const msg = await Message.findById(messageId);

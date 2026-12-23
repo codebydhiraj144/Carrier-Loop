@@ -1,33 +1,11 @@
 import Application from "../models/application.model.js";
 import Job from "../models/job.model.js";
-import User from "../models/user.model.js";
 import { createNotification } from "../utils/createNotification.js";
-
-const extractToken = (req) =>
-  req.query?.token ||
-  req.body?.token ||
-  req.headers?.authorization?.replace(/^Bearer\s+/i, "") ||
-  "";
-
-const getUserFromToken = async (token) => {
-  if (!token) return null;
-  return await User.findOne({ token });
-};
+import { analyzeResumeAgainstJob } from "../utils/analyzeResume.js";
 
 export const applyToJob = async (req, res) => {
   try {
-    const token = extractToken(req);
     const { jobId, coverNote } = req.body;
-
-    if (!token) {
-      return res.status(401).json({ message: "Authentication token is required" });
-    }
-
-    const user = await getUserFromToken(token);
-    if (!user) {
-      return res.status(404).json({ message: "User not found" });
-    }
-
     if (!jobId) {
       return res.status(400).json({ message: "Job ID is required" });
     }
@@ -41,15 +19,14 @@ export const applyToJob = async (req, res) => {
       return res.status(400).json({ message: "This job is closed for applications" });
     }
 
-    if (job.postedBy.toString() === user._id.toString()) {
+    if (job.postedBy.toString() === req.user._id.toString()) {
       return res.status(400).json({ message: "You cannot apply to your own job post" });
     }
 
     const existing = await Application.findOne({
       jobId: job._id,
-      applicantId: user._id,
+      applicantId: req.user._id,
     });
-
     if (existing) {
       return res.status(409).json({ message: "You have already applied to this job" });
     }
@@ -63,13 +40,13 @@ export const applyToJob = async (req, res) => {
     } else if (req.body?.useProfileResume === "true" || req.body?.resumeUrl) {
       uploadedResumeUrl =
         (req.body?.resumeUrl || "").trim() ||
-        (user.username ? `/resume-preview/${user.username}` : "");
+        (req.user.username ? `/resume-preview/${req.user.username}` : "");
       uploadedResumeName = "CareerLoop Resume";
     }
 
-    const application = new Application({
+    const application = await Application.create({
       jobId: job._id,
-      applicantId: user._id,
+      applicantId: req.user._id,
       recruiterId: job.postedBy,
       coverNote: (coverNote || "").trim(),
       resumeUrl: uploadedResumeUrl,
@@ -78,14 +55,12 @@ export const applyToJob = async (req, res) => {
       isRead: false,
     });
 
-    await application.save();
-
     await createNotification({
       recipientId: job.postedBy,
-      senderId: user._id,
+      senderId: req.user._id,
       type: "JOB_APPLIED",
       title: "New Job Application",
-      message: `${user.name} applied for ${job.title} at ${job.company}.`,
+      message: `${req.user.name} applied for ${job.title} at ${job.company}.`,
       link: "/recruiter/jobs",
     });
 
@@ -103,17 +78,7 @@ export const applyToJob = async (req, res) => {
 
 export const getMyApplications = async (req, res) => {
   try {
-    const token = extractToken(req);
-    if (!token) {
-      return res.status(401).json({ message: "Authentication token is required" });
-    }
-
-    const user = await getUserFromToken(token);
-    if (!user) {
-      return res.status(404).json({ message: "User not found" });
-    }
-
-    const applications = await Application.find({ applicantId: user._id })
+    const applications = await Application.find({ applicantId: req.user._id })
       .populate("jobId", "title company location jobType stipendOrSalary status")
       .sort({ createdAt: -1 });
 
@@ -131,29 +96,18 @@ export const getMyApplications = async (req, res) => {
 
 export const getJobApplicants = async (req, res) => {
   try {
-    const token = extractToken(req);
     const { jobId } = req.params;
-
-    if (!token) {
-      return res.status(401).json({ message: "Authentication token is required" });
-    }
-
-    const user = await getUserFromToken(token);
-    if (!user) {
-      return res.status(404).json({ message: "User not found" });
-    }
-
     const job = await Job.findById(jobId);
     if (!job) {
       return res.status(404).json({ message: "Job not found" });
     }
 
-    if (job.postedBy.toString() !== user._id.toString()) {
+    if (job.postedBy.toString() !== req.user._id.toString()) {
       return res.status(403).json({ message: "Not authorized to view applicants for this job" });
     }
 
     const applications = await Application.find({ jobId })
-      .populate("applicantId", "name username email profilePicture")
+      .populate("applicantId", "name username email profilepicture")
       .sort({ createdAt: -1 });
 
     return res.status(200).json({ applications });
@@ -164,24 +118,13 @@ export const getJobApplicants = async (req, res) => {
 
 export const markApplicationRead = async (req, res) => {
   try {
-    const token = extractToken(req);
     const { applicationId } = req.params;
-
-    if (!token) {
-      return res.status(401).json({ message: "Authentication token is required" });
-    }
-
-    const user = await getUserFromToken(token);
-    if (!user) {
-      return res.status(404).json({ message: "User not found" });
-    }
-
     const application = await Application.findById(applicationId);
     if (!application) {
       return res.status(404).json({ message: "Application not found" });
     }
 
-    if (application.recruiterId.toString() !== user._id.toString()) {
+    if (application.recruiterId.toString() !== req.user._id.toString()) {
       return res.status(403).json({ message: "Not authorized to update this application" });
     }
 
@@ -192,10 +135,10 @@ export const markApplicationRead = async (req, res) => {
 
     await createNotification({
       recipientId: application.applicantId,
-      senderId: user._id,
+      senderId: req.user._id,
       type: "APPLICATION_READ",
       title: "Application Viewed",
-      message: `${user.name} viewed your application for ${job?.title || "a job"}${job?.company ? ` at ${job.company}` : ""}.`,
+      message: `${req.user.name} viewed your application for ${job?.title || "a job"}${job?.company ? ` at ${job.company}` : ""}.`,
       link: "/jobs",
     });
 
@@ -210,18 +153,8 @@ export const markApplicationRead = async (req, res) => {
 
 export const getRecruiterApplications = async (req, res) => {
   try {
-    const token = extractToken(req);
-    if (!token) {
-      return res.status(401).json({ message: "Authentication token is required" });
-    }
-
-    const user = await getUserFromToken(token);
-    if (!user) {
-      return res.status(404).json({ message: "User not found" });
-    }
-
-    const applications = await Application.find({ recruiterId: user._id })
-      .populate("applicantId", "name username email profilePicture")
+    const applications = await Application.find({ recruiterId: req.user._id })
+      .populate("applicantId", "name username email profilepicture")
       .populate("jobId", "title company location jobType")
       .sort({ createdAt: -1 });
 
@@ -250,18 +183,8 @@ export const getRecruiterApplications = async (req, res) => {
 
 export const updateApplicationStatus = async (req, res) => {
   try {
-    const token = extractToken(req);
     const { applicationId } = req.params;
     const { status } = req.body;
-
-    if (!token) {
-      return res.status(401).json({ message: "Authentication token is required" });
-    }
-
-    const user = await getUserFromToken(token);
-    if (!user) {
-      return res.status(404).json({ message: "User not found" });
-    }
 
     const allowedStatuses = ["Applied", "Shortlisted", "Rejected"];
     if (!allowedStatuses.includes(status)) {
@@ -275,7 +198,7 @@ export const updateApplicationStatus = async (req, res) => {
       return res.status(404).json({ message: "Application not found" });
     }
 
-    if (application.recruiterId.toString() !== user._id.toString()) {
+    if (application.recruiterId.toString() !== req.user._id.toString()) {
       return res.status(403).json({ message: "Not authorized to update this application" });
     }
 
@@ -290,7 +213,7 @@ export const updateApplicationStatus = async (req, res) => {
 
     await createNotification({
       recipientId: application.applicantId,
-      senderId: user._id,
+      senderId: req.user._id,
       type: "APPLICATION_STATUS",
       title: `Application ${status}`,
       message: `Your application for ${job?.title || "a job"}${job?.company ? ` at ${job.company}` : ""} is now ${status}.`,
@@ -302,6 +225,59 @@ export const updateApplicationStatus = async (req, res) => {
       application,
     });
   } catch (error) {
+    return res.status(500).json({ message: error.message });
+  }
+};
+
+export const analyzeApplicationResume = async (req, res) => {
+  try {
+    const { applicationId } = req.params;
+    const force = req.query?.force === "true" || req.body?.force === true;
+
+    const application = await Application.findById(applicationId);
+    if (!application) {
+      return res.status(404).json({ message: "Application not found" });
+    }
+
+    if (application.recruiterId.toString() !== req.user._id.toString()) {
+      return res
+        .status(403)
+        .json({ message: "Not authorized to analyze this application" });
+    }
+
+    const job = await Job.findById(application.jobId).select(
+      "title description requiredSkills"
+    );
+    if (!job) {
+      return res.status(404).json({ message: "Job not found" });
+    }
+
+    const analysis = await analyzeResumeAgainstJob(application.resumeUrl, job, {
+      force,
+      previousAnalysis: force ? null : application.analysis,
+    });
+
+    application.analysis = {
+      ...(application.analysis?.toObject?.() || application.analysis || {}),
+      ...analysis,
+      sections: analysis.sections || [],
+      foundSections: analysis.sections || [],
+      hasGithub: Boolean(analysis.hasGithub),
+      hasLinkedin: Boolean(analysis.hasLinkedin),
+      hasLinks: Boolean(analysis.hasGithub || analysis.hasLinkedin),
+      extractedLinksCount: analysis.extractedLinksCount ?? 0,
+    };
+    application.markModified("analysis");
+
+    await application.save();
+
+    return res.status(200).json({
+      message: "Resume analyzed successfully",
+      analysis: application.analysis,
+      application,
+    });
+  } catch (error) {
+    console.error("analyzeApplicationResume error:", error);
     return res.status(500).json({ message: error.message });
   }
 };
