@@ -1,9 +1,18 @@
 import axios from "axios";
 
-const RAW_BASE_URL =
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:9090";
+const RAW_BASE_URL = (
+  process.env.NEXT_PUBLIC_API_URL || "http://localhost:9090"
+).trim();
 
-export const BASE_URL = RAW_BASE_URL.replace(/\/+$/, "");
+const markdownMatch = RAW_BASE_URL.match(/\[[^\]]*\]\(([^)]+)\)/);
+const extractedUrl = markdownMatch ? markdownMatch[1] : RAW_BASE_URL;
+const cleanedUrl = extractedUrl
+  .replace(/[[\]()'"`]/g, "")
+  .replace(/\/+$/, "");
+
+export const BASE_URL = /^https?:\/\//i.test(cleanedUrl)
+  ? cleanedUrl
+  : `https://${cleanedUrl}`;
 
 // Send httpOnly cookies alongside Bearer tokens so cross-site/cookie auth both work
 export const clientServer = axios.create({
