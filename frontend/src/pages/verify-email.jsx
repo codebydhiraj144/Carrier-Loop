@@ -1,11 +1,28 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/router";
 
-const API_BASE =
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:9090";
+const API_BASE = (
+  process.env.NEXT_PUBLIC_API_URL || "http://localhost:9090"
+).replace(/\/+$/, "");
+
+function syncVerifiedLocalUser() {
+  if (typeof window === "undefined") return;
+  try {
+    const raw = localStorage.getItem("user");
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object") {
+      localStorage.setItem(
+        "user",
+        JSON.stringify({ ...parsed, isVerified: true })
+      );
+    }
+  } catch (_) {}
+}
 
 export default function VerifyEmailPage() {
   const router = useRouter();
+  const attemptedTokenRef = useRef("");
   const [status, setStatus] = useState("loading"); // loading | success | error
   const [message, setMessage] = useState("Verifying your email...");
 
@@ -13,7 +30,7 @@ export default function VerifyEmailPage() {
     if (!router.isReady) return;
 
     const token =
-      typeof router.query.token === "string" ? router.query.token : "";
+      typeof router.query.token === "string" ? router.query.token.trim() : "";
 
     if (!token) {
       setStatus("error");
@@ -21,7 +38,8 @@ export default function VerifyEmailPage() {
       return;
     }
 
-    let cancelled = false;
+    if (attemptedTokenRef.current === token) return;
+    attemptedTokenRef.current = token;
 
     const verify = async () => {
       try {
@@ -33,9 +51,9 @@ export default function VerifyEmailPage() {
         });
 
         const data = await res.json().catch(() => ({}));
-        if (cancelled) return;
 
         if (res.ok) {
+          syncVerifiedLocalUser();
           setStatus("success");
           setMessage(data.message || "Email verified successfully.");
         } else {
@@ -43,18 +61,12 @@ export default function VerifyEmailPage() {
           setMessage(data.message || "Invalid or expired verification link.");
         }
       } catch {
-        if (!cancelled) {
-          setStatus("error");
-          setMessage("Could not reach the verification server.");
-        }
+        setStatus("error");
+        setMessage("Could not reach the verification server.");
       }
     };
 
     verify();
-
-    return () => {
-      cancelled = true;
-    };
   }, [router.isReady, router.query.token]);
 
   return (

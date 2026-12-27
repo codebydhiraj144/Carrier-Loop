@@ -288,6 +288,7 @@ function LoginComponent() {
                   <button
                     type="button"
                     onClick={() => {
+                      dispatch(emptyMessage())
                       setShowForgotPassword(false)
                       setErrorMessage('')
                       setStatusMessage('')
@@ -423,6 +424,7 @@ function LoginComponent() {
                       <button
                         type="button"
                         onClick={() => {
+                          dispatch(emptyMessage())
                           setShowForgotPassword(true)
                           setErrorMessage('')
                           setStatusMessage('')
@@ -456,6 +458,7 @@ function LoginComponent() {
               <button
                 type="button"
                 onClick={() => {
+                  dispatch(emptyMessage())
                   setShowForgotPassword(false)
                   setIsLoginMethod(!isLoginMethod)
                 }}

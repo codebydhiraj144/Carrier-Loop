@@ -11,14 +11,18 @@ import { setNotificationEmitter } from "../utils/createNotification.js";
 // Track multiple active tabs/sockets per user so presence only drops when all disconnect
 const onlineUsers = new Map();
 
-const ALLOWED_ORIGINS = (
-  process.env.CLIENT_ORIGIN ||
-  process.env.FRONTEND_URL ||
-  "http://localhost:3000"
-)
-  .split(",")
-  .map((o) => o.trim())
-  .filter(Boolean);
+const getAllowedOrigins = () => {
+  const raw =
+    process.env.CLIENT_ORIGINS ||
+    process.env.CLIENT_ORIGIN ||
+    process.env.FRONTEND_URL ||
+    "http://localhost:3000";
+
+  return raw
+    .split(",")
+    .map((o) => o.trim().replace(/\/+$/, ""))
+    .filter(Boolean);
+};
 
 const emitOnlineUsers = (io) => {
   io.emit("online_users", Array.from(onlineUsers.keys()));
@@ -33,7 +37,9 @@ const resolveSocketUser = async (token) => {
     const userId = decoded?.id || decoded?._id || decoded?.userId;
     if (!userId || !mongoose.isValidObjectId(userId)) return null;
 
-    const user = await User.findById(userId).select("_id name profilepicture tokenVersion");
+    const user = await User.findById(userId).select(
+      "_id name profilepicture tokenVersion"
+    );
     if (!user) return null;
 
     if (
@@ -50,10 +56,13 @@ const resolveSocketUser = async (token) => {
 };
 
 export const initChatSocket = (httpServer) => {
+  const allowedOrigins = getAllowedOrigins();
+
   const io = new Server(httpServer, {
     cors: {
       origin: (origin, callback) => {
-        if (!origin || ALLOWED_ORIGINS.includes(origin)) {
+        const cleanOrigin = origin ? origin.replace(/\/+$/, "") : "";
+        if (!cleanOrigin || allowedOrigins.includes(cleanOrigin)) {
           return callback(null, true);
         }
         return callback(new Error("Not allowed by Socket.IO CORS"));

@@ -67,6 +67,7 @@ const authSlice = createSlice({
     emptyMessage: (state) => {
       state.message = "";
       state.isError = false;
+      state.isSuccess = false;
       state.verificationError = "";
       state.verificationMessage = "";
     },

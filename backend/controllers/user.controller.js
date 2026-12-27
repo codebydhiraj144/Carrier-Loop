@@ -10,7 +10,6 @@ import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import PDFDocument from "pdfkit";
-import nodemailer from "nodemailer";
 import { OAuth2Client } from "google-auth-library";
 
 const MAX_LOGIN_ATTEMPTS = 5;
@@ -18,10 +17,10 @@ const LOCK_TIME_MS = 15 * 60 * 1000;
 const RESET_LINK_EXPIRY_MS = 15 * 60 * 1000;
 const VERIFY_LINK_EXPIRY_MS = 24 * 60 * 60 * 1000;
 const UPLOADS_DIR = path.resolve(process.cwd(), "uploads");
+const BREVO_API_URL = "https://api.brevo.com/v3/smtp/email";
 
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 
-// Prevent mass assignment on user profile updates
 const ALLOWED_USER_UPDATE_FIELDS = [
   "name",
   "email",
@@ -33,7 +32,6 @@ const ALLOWED_USER_UPDATE_FIELDS = [
 
 const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-// Convert JWT_EXPIRES_IN (e.g. "7d", "30d", "90d", "12h") into ms so cookie maxAge stays in sync
 const parseExpiresInToMs = (value, fallbackMs = 7 * 24 * 60 * 60 * 1000) => {
   if (typeof value === "number" && Number.isFinite(value)) return value * 1000;
   const raw = String(value || "").trim().toLowerCase();
@@ -49,16 +47,45 @@ const parseExpiresInToMs = (value, fallbackMs = 7 * 24 * 60 * 60 * 1000) => {
   return amount * unitMap[match[2]];
 };
 
-const createMailTransporter = () =>
-  nodemailer.createTransport({
-    host: process.env.SMTP_HOST?.trim(),
-    port: Number(process.env.SMTP_PORT || 587),
-    secure: Number(process.env.SMTP_PORT) === 465,
-    auth: {
-      user: process.env.SMTP_USER?.trim(),
-      pass: process.env.SMTP_PASS?.replace(/\s+/g, ""),
+const parseMailFrom = () => {
+  const raw = String(process.env.MAIL_FROM || process.env.SMTP_USER || "").trim();
+  const match = raw.match(/^(.*)<([^>]+)>$/);
+  if (match) {
+    return {
+      name: match[1].trim().replace(/^"|"$/g, "") || "CareerLoop",
+      email: match[2].trim(),
+    };
+  }
+  return { name: "CareerLoop", email: raw };
+};
+
+const sendBrevoEmail = async ({ to, subject, text, html }) => {
+  const apiKey = process.env.BREVO_API_KEY?.trim();
+  if (!apiKey) {
+    throw new Error("BREVO_API_KEY is not configured");
+  }
+
+  const sender = parseMailFrom();
+  const response = await fetch(BREVO_API_URL, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "api-key": apiKey,
     },
+    body: JSON.stringify({
+      sender,
+      to: [{ email: to }],
+      subject,
+      textContent: text,
+      htmlContent: html,
+    }),
   });
+
+  if (!response.ok) {
+    const body = await response.text();
+    throw new Error(`Brevo API error (${response.status}): ${body}`);
+  }
+};
 
 const hashToken = (token) =>
   crypto.createHash("sha256").update(String(token).trim()).digest("hex");
@@ -75,9 +102,7 @@ const buildVerifyEmailUrl = (rawToken) =>
   `${getFrontendBaseUrl()}/verify-email?token=${encodeURIComponent(rawToken)}`;
 
 const sendPasswordResetLinkEmail = async ({ to, resetUrl }) => {
-  const transporter = createMailTransporter();
-  const info = await transporter.sendMail({
-    from: process.env.MAIL_FROM || process.env.SMTP_USER,
+  await sendBrevoEmail({
     to,
     subject: "Reset your CareerLoop password",
     text: `Click the link below to reset your password (expires in 15 minutes):\n\n${resetUrl}\n\nIf you did not request this, ignore this email.`,
@@ -94,17 +119,10 @@ const sendPasswordResetLinkEmail = async ({ to, resetUrl }) => {
       </div>
     `,
   });
-
-  const previewUrl = nodemailer.getTestMessageUrl(info);
-  if (previewUrl) {
-    console.log("Password reset preview URL:", previewUrl);
-  }
 };
 
 const sendVerificationLinkEmail = async ({ to, name, verifyUrl }) => {
-  const transporter = createMailTransporter();
-  const info = await transporter.sendMail({
-    from: process.env.MAIL_FROM || process.env.SMTP_USER,
+  await sendBrevoEmail({
     to,
     subject: "Verify your CareerLoop email address",
     text: `Hi ${name || "there"},\n\nVerify your CareerLoop email (expires in 24 hours):\n\n${verifyUrl}\n\nYou can browse right away; verification unlocks job applications and postings.`,
@@ -121,11 +139,6 @@ const sendVerificationLinkEmail = async ({ to, name, verifyUrl }) => {
       </div>
     `,
   });
-
-  const previewUrl = nodemailer.getTestMessageUrl(info);
-  if (previewUrl) {
-    console.log("Email verification preview URL:", previewUrl);
-  }
 };
 
 const issueEmailVerification = async (user) => {
@@ -142,7 +155,6 @@ const issueEmailVerification = async (user) => {
   });
 };
 
-// tokenVersion lets logout and password resets invalidate existing JWTs
 const signToken = (user) =>
   jwt.sign(
     { id: user._id, role: user.role, tokenVersion: user.tokenVersion ?? 0 },
@@ -387,7 +399,6 @@ export const verifyEmail = async (req, res) => {
   }
 };
 
-// Always return a generic response so attackers cannot enumerate registered emails
 export const forgotPassword = async (req, res) => {
   try {
     const { email } = req.body;
@@ -533,7 +544,6 @@ export const login = async (req, res) => {
   }
 };
 
-// Verify Google ID token server-side and link/create a verified account
 export const googleAuth = async (req, res) => {
   try {
     const { idToken, role, companyName } = req.body;
@@ -768,7 +778,6 @@ export const getAllUserProfile = async (req, res) => {
   }
 };
 
-// Resume export RBAC: owner, admin, or a recruiter who received an application from targetUserId
 export const downloadProfile = async (req, res) => {
   try {
     const targetUserId = String(req.query.id || req.user._id).trim();
