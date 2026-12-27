@@ -3,7 +3,7 @@ import { useRouter } from "next/router";
 import axios from "axios";
 import UserLayout from "@/layout/UserLayout";
 import DashboardLayout from "@/layout/DashboardLayout";
-import styles from "./index.module.css";
+import styles from "./recruiterjobs.module.css";
 
 // Backend base URL for jobs and application endpoints
 const API_BASE = String(
