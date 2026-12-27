@@ -23,7 +23,7 @@ const UserSchema = new mongoose.Schema(
     },
     role: {
       type: String,
-      enum: ["student", "recruiter"],
+      enum: ["student", "recruiter", "admin"],
       default: "student",
     },
     companyName: {
@@ -48,6 +48,12 @@ const UserSchema = new mongoose.Schema(
       type: String,
       default: "default.jpg",
     },
+    savedJobs: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "Job",
+      },
+    ],
 
     // --- OAuth / provider metadata ---
     authProvider: {
@@ -57,8 +63,8 @@ const UserSchema = new mongoose.Schema(
     },
     googleId: {
       type: String,
-      default: null,
-      sparse: true, // Allows multiple docs without a googleId while indexing non-null values
+      sparse: true,
+      index: true,
     },
 
     // --- Security fields ---
@@ -82,7 +88,7 @@ const UserSchema = new mongoose.Schema(
       type: Date,
       select: false,
     },
-    // Increment this on logout-all or password change to invalidate old JWTs
+    // Increment this on logout or password reset to invalidate existing JWTs
     tokenVersion: {
       type: Number,
       default: 0,
@@ -100,16 +106,10 @@ const UserSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
-    // Keep temporarily only if old routes still read user.token
-    token: {
-      type: String,
-      default: "",
-      select: false,
-    },
   },
   { timestamps: true }
 );
 
-const User = mongoose.model("User", UserSchema);
+const User = mongoose.models.User || mongoose.model("User", UserSchema);
 
 export default User;

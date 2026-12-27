@@ -1,12 +1,15 @@
+/* Main wrapper for the Discover page inside DashboardLayout */
 .discoverContainer {
   padding: 1.5rem 1rem;
   max-width: 720px;
 }
 
+/* Spacing between "Discover People" and "People You May Know" */
 .sectionBlock {
   margin-bottom: 28px;
 }
 
+/* Heading row with optional "Show all / Show less" button */
 .sectionHeader {
   display: flex;
   justify-content: space-between;
@@ -28,6 +31,7 @@
   color: #0f172a;
 }
 
+/* Pill-shaped search bar */
 .searchInput {
   width: 100%;
   padding: 12px 18px;
@@ -45,6 +49,7 @@
   border-color: #0a66c2;
 }
 
+/* Expand/collapse link button in section headers */
 .toggleBtn {
   background: transparent;
   border: none;
@@ -62,11 +67,13 @@
   background: rgba(10, 102, 194, 0.08);
 }
 
+/* Keyboard focus ring (since outline: none is set above) */
 .toggleBtn:focus-visible {
   outline: 2px solid #0a66c2;
   outline-offset: 2px;
 }
 
+/* Card container that stacks user rows */
 .allUserProfile {
   display: flex;
   flex-direction: column;
@@ -77,6 +84,7 @@
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
 }
 
+/* Single user row */
 .userCard {
   display: flex;
   align-items: center;
@@ -95,6 +103,7 @@
   background-color: #f8fafc;
 }
 
+/* Avatar + name/headline group */
 .userLeft {
   display: flex;
   align-items: center;
@@ -130,12 +139,14 @@
   font-weight: 400;
 }
 
+/* Right-side button wrapper */
 .actionGroup {
   display: flex;
   gap: 8px;
   align-items: center;
 }
 
+/* Active Connect / View Profile button */
 .connectBtn {
   background: transparent;
   color: #0a66c2;
@@ -154,6 +165,7 @@
   color: #ffffff;
 }
 
+/* Disabled / Pending / Connected button appearance */
 .connectBtn:disabled,
 .connectBtn[aria-disabled='true'],
 .requestedBtn {
@@ -170,12 +182,14 @@
   white-space: nowrap;
 }
 
+/* Keep disabled/requested buttons from filling blue on hover */
 .connectBtn:disabled:hover,
 .requestedBtn:hover {
   background: #ffffff;
   color: #0a66c2;
 }
 
+/* Message shown when search returns no matches */
 .emptyState {
   text-align: center;
   color: #666;

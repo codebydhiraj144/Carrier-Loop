@@ -23,9 +23,18 @@ const app = express();
 const server = http.createServer(app);
 const PORT = process.env.PORT || 9090;
 const MONGO_URI = process.env.MONGO_URI;
-const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN || "http://localhost:3000";
 
-// Fail fast on missing required environment variables
+// Support one or more comma-separated frontend origins (e.g. localhost + Vercel)
+const rawOrigins =
+  process.env.CLIENT_ORIGINS ||
+  process.env.CLIENT_ORIGIN ||
+  "http://localhost:3000";
+const allowedOrigins = rawOrigins
+  .split(",")
+  .map((o) => o.trim())
+  .filter(Boolean);
+
+// Fail fast on missing required environment variables before accepting traffic
 if (!MONGO_URI) {
   console.error("Missing MONGO_URI in environment variables.");
   process.exit(1);
@@ -36,7 +45,10 @@ if (!process.env.JWT_SECRET) {
   process.exit(1);
 }
 
-// Security headers & cookie/CORS setup
+// Trust Render's reverse proxy so rate-limiters and req.ip read X-Forwarded-For properly
+app.set("trust proxy", 1);
+
+// Security headers, cookies, and credentialed CORS for cross-site Vercel -> Render requests
 app.use(
   helmet({
     crossOriginResourcePolicy: { policy: "cross-origin" },
@@ -45,14 +57,26 @@ app.use(
 app.use(cookieParser());
 app.use(
   cors({
-    origin: CLIENT_ORIGIN,
+    origin: (origin, callback) => {
+      // Allow server-to-server requests, curl, and health probes without an Origin header
+      if (!origin) return callback(null, true);
+      if (allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error(`Origin not allowed by CORS: ${origin}`));
+    },
     credentials: true,
   })
 );
 app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ extended: true, limit: "1mb" }));
 
-// Rate-limit login, registration, Google OAuth, and email OTP / reset endpoints
+// Lightweight health check for Render monitoring and cold-start checks
+app.get("/health", (req, res) => {
+  res.status(200).json({ status: "ok" });
+});
+
+// Rate-limit authentication and password-reset endpoints against brute-force abuse
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 25,
@@ -65,16 +89,19 @@ app.use(
     "/login",
     "/register",
     "/google-login",
-    "/send-verification-code",
-    "/verify-email",
     "/forgot-password",
     "/reset-password",
-    "/auth/demo",
   ],
   authLimiter
 );
 
-// Serve uploaded avatars, covers, and resumes
+// Block direct public access to uploaded resumes; enforce RBAC via controller endpoints
+app.use("/uploads/resumes", (req, res) => {
+  return res.status(403).json({
+    message:
+      "Direct access to resumes is forbidden. Use the authorized resume endpoint.",
+  });
+});
 app.use("/uploads", express.static(uploadsDir));
 
 // Feature routers
@@ -83,29 +110,38 @@ app.use(userRoutes);
 app.use(jobRoutes);
 app.use(applicationRoutes);
 
-// Mount messageRoutes under /messages to avoid route collisions with other routers
+// Scope message routes under /messages to avoid path collisions
 app.use("/messages", messageRoutes);
 app.use(notificationRoutes);
 
-// Return JSON errors (including Multer file-type/size rejections) instead of HTML
+// Centralized JSON error handler for CORS, Multer limits, and unexpected errors
 app.use((err, req, res, next) => {
+  if (err?.message?.startsWith("Origin not allowed by CORS")) {
+    return res.status(403).json({ message: err.message });
+  }
   if (err?.code === "LIMIT_FILE_SIZE") {
-    return res.status(400).json({ message: "Uploaded file is too large (max 5 MB)." });
+    return res
+      .status(400)
+      .json({ message: "Uploaded file is too large (max 5 MB)." });
   }
   if (err?.message?.includes("Only PDF, DOC, and DOCX")) {
     return res.status(400).json({ message: err.message });
   }
   const status = err?.status || err?.statusCode || 500;
-  return res.status(status).json({ message: err?.message || "Internal server error" });
+  return res
+    .status(status)
+    .json({ message: err?.message || "Internal server error" });
 });
 
-// Initialize Socket.IO chat server
+// Attach Socket.IO real-time messaging to the shared HTTP server
 initChatSocket(server);
 
-// Handle bind/runtime server errors cleanly
+// Handle port conflicts and runtime server errors cleanly
 server.on("error", (err) => {
   if (err.code === "EADDRINUSE") {
-    console.error(`Port ${PORT} is already in use. Stop the existing process and retry.`);
+    console.error(
+      `Port ${PORT} is already in use. Stop the existing process and retry.`
+    );
   } else {
     console.error("HTTP server error:", err.message);
   }

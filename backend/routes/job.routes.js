@@ -12,12 +12,16 @@ import {
 
 const router = Router();
 
+// Recruiter job management (ownership checks are also enforced inside the controllers)
 router.post("/jobs/create", requireAuth, requireRole("recruiter"), createJob);
 router.get("/jobs/recruiter", requireAuth, requireRole("recruiter"), getRecruiterJobs);
-router.get("/jobs/all", getAllJobs);
 router.patch("/jobs/:jobId/status", requireAuth, requireRole("recruiter"), updateJobStatus);
 router.delete("/jobs/:jobId", requireAuth, requireRole("recruiter"), deleteJob);
 
+// Public job board listing (returns Open jobs with search and jobType filters)
+router.get("/jobs/all", getAllJobs);
+
+// Candidate saved-jobs bookmarks (controller blocks recruiters from saving)
 router.post("/toggle_saved_job", requireAuth, toggleSavedJob);
 router.get("/get_saved_jobs", requireAuth, getSavedJobs);
 

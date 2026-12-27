@@ -1,16 +1,21 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/router'
 import { useDispatch, useSelector } from 'react-redux'
+import * as postActions from '@/config/redux/action/postAction'
 import {
   getAllposts,
   createPost,
   deletePost,
   incrementLikes,
   getAllComments,
-  postComment
+  postComment,
 } from '@/config/redux/action/postAction'
 import { resetpostId } from '@/config/redux/reducer/postReducer'
-import { getAboutUser, getAllUsers } from '@/config/redux/action/authAction'
+import {
+  getAboutUser,
+  getAllUsers,
+  sendVerificationEmail,
+} from '@/config/redux/action/authAction'
 import { BASE_URL } from '@/config'
 import UserLayout from '@/layout/UserLayout'
 import DashboardLayout from '@/layout/DashboardLayout'
@@ -21,11 +26,13 @@ const MAX_PHOTOS = 8
 const DEFAULT_AVATAR =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='32' fill='%23e2e8f0'/%3E%3Ccircle cx='32' cy='24' r='11' fill='%2394a3b8'/%3E%3Cpath d='M12 55c3.5-10 11.5-15 20-15s16.5 5 20 15' fill='%2394a3b8'/%3E%3C/svg%3E"
 
+// Normalize relative/Windows upload paths to API URLs while preserving remote/data URIs
 function resolveMediaUrl(value, fallback = DEFAULT_AVATAR) {
   if (!value) return fallback
-  const raw = typeof value === 'string'
-    ? value.trim()
-    : String(value?.url || value?.path || value?.filename || '').trim()
+  const raw =
+    typeof value === 'string'
+      ? value.trim()
+      : String(value?.url || value?.path || value?.filename || '').trim()
   if (!raw) return fallback
   if (/^https?:\/\//i.test(raw) || raw.startsWith('data:image/')) return raw
 
@@ -53,6 +60,7 @@ function resolveAvatarUrl(userObj) {
   return resolveMediaUrl(trimmed, DEFAULT_AVATAR)
 }
 
+// Merge legacy/array media fields and deduplicate by path/filename
 function extractPostMedia(post) {
   const candidates = [
     post?.mediaList,
@@ -77,9 +85,10 @@ function extractPostMedia(post) {
   const seen = new Set()
   const unique = []
   for (const item of collected) {
-    const key = typeof item === 'string'
-      ? item.trim()
-      : String(item?.filename || item?.url || item?.path || JSON.stringify(item))
+    const key =
+      typeof item === 'string'
+        ? item.trim()
+        : String(item?.filename || item?.url || item?.path || JSON.stringify(item))
     if (!key || seen.has(key)) continue
     seen.add(key)
     unique.push(item)
@@ -118,24 +127,39 @@ export default function Dashboard() {
   const postsState = useSelector((state) => state.post)
 
   const [authChecked, setAuthChecked] = useState(false)
-  const [postContent, setPostContent] = useState("")
+  const [postContent, setPostContent] = useState('')
   const [selectedFiles, setSelectedFiles] = useState([])
   const [filePreviews, setFilePreviews] = useState([])
-  const [commentText, setCommentText] = useState("")
+  const [commentText, setCommentText] = useState('')
   const [replyTarget, setReplyTarget] = useState(null)
-  const [replyText, setReplyText] = useState("")
+  const [replyText, setReplyText] = useState('')
   const [brokenMediaKeys, setBrokenMediaKeys] = useState({})
   const [lightbox, setLightbox] = useState(null)
 
+  const [openMenuPostId, setOpenMenuPostId] = useState(null)
+  const [copiedPostId, setCopiedPostId] = useState(null)
+  const [deleteTargetPost, setDeleteTargetPost] = useState(null)
+  const [isDeleting, setIsDeleting] = useState(false)
+  const [editingPost, setEditingPost] = useState(null)
+  const [editBody, setEditBody] = useState('')
+  const [isSavingEdit, setIsSavingEdit] = useState(false)
+  const [localEditedBodies, setLocalEditedBodies] = useState({})
+  const [actionError, setActionError] = useState('')
+  const [needsEmailVerification, setNeedsEmailVerification] = useState(false)
+  const [isLikingPostId, setIsLikingPostId] = useState(null)
+  const [isSubmittingComment, setIsSubmittingComment] = useState(false)
+
+  // Refs guard one-time feed bootstrap and deep-linked post focus
   const loadedRef = useRef(false)
-  const handledPostIdRef = useRef("")
+  const handledPostIdRef = useRef('')
   const postRefs = useRef({})
   const replyInputRef = useRef(null)
   const fileInputRef = useRef(null)
 
-  const targetPostId = router.query.postId ? String(router.query.postId) : ""
-  const openComments = router.query.openComments === "1"
+  const targetPostId = router.query.postId ? String(router.query.postId) : ''
+  const openComments = router.query.openComments === '1'
 
+  // Revoke object URLs on cleanup to avoid memory leaks during multi-photo selection
   useEffect(() => {
     if (!selectedFiles.length) {
       setFilePreviews([])
@@ -158,7 +182,7 @@ export default function Dashboard() {
     })
 
     if (fileInputRef.current) {
-      fileInputRef.current.value = ""
+      fileInputRef.current.value = ''
     }
   }
 
@@ -170,10 +194,11 @@ export default function Dashboard() {
     setSelectedFiles([])
     setFilePreviews([])
     if (fileInputRef.current) {
-      fileInputRef.current.value = ""
+      fileInputRef.current.value = ''
     }
   }
 
+  // Bootstrap feed, directory, and session profile once; redirect to /login on 401
   useEffect(() => {
     if (loadedRef.current) return
     loadedRef.current = true
@@ -194,8 +219,8 @@ export default function Dashboard() {
           result.payload?.status ??
           result.payload?.statusCode ??
           result.error?.status
-        if (status === 401 && router.pathname !== "/login") {
-          router.replace("/login")
+        if (status === 401 && router.pathname !== '/login') {
+          router.replace('/login')
           return
         }
       }
@@ -207,8 +232,10 @@ export default function Dashboard() {
     return () => {
       active = false
     }
-  }, [dispatch, router, authState.all_profiles_fetched])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dispatch])
 
+  // Deep-link support: scroll to ?postId=, optionally open comments, then clear query params
   useEffect(() => {
     if (!router.isReady || !targetPostId || !postsState.posts?.length) return
     if (handledPostIdRef.current === targetPostId) return
@@ -225,7 +252,7 @@ export default function Dashboard() {
     const scrollTimer = setTimeout(() => {
       const el = postRefs.current[targetPostId]
       if (el) {
-        el.scrollIntoView({ behavior: "smooth", block: "center" })
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' })
       }
     }, 150)
 
@@ -252,16 +279,36 @@ export default function Dashboard() {
     }
   }, [replyTarget])
 
+  // Dismiss post overflow menus on outside click or Escape
+  useEffect(() => {
+    if (!openMenuPostId) return
+    const onDocClick = (e) => {
+      if (!e.target.closest('[data-post-menu-root="true"]')) {
+        setOpenMenuPostId(null)
+      }
+    }
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') setOpenMenuPostId(null)
+    }
+    document.addEventListener('mousedown', onDocClick)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onDocClick)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [openMenuPostId])
+
+  // Keyboard navigation for the photo lightbox
   useEffect(() => {
     if (!lightbox) return
     const onKeyDown = (e) => {
-      if (e.key === "Escape") setLightbox(null)
-      if (e.key === "ArrowRight") {
+      if (e.key === 'Escape') setLightbox(null)
+      if (e.key === 'ArrowRight') {
         setLightbox((prev) =>
           prev ? { ...prev, index: (prev.index + 1) % prev.urls.length } : null
         )
       }
-      if (e.key === "ArrowLeft") {
+      if (e.key === 'ArrowLeft') {
         setLightbox((prev) =>
           prev
             ? { ...prev, index: (prev.index - 1 + prev.urls.length) % prev.urls.length }
@@ -269,8 +316,8 @@ export default function Dashboard() {
         )
       }
     }
-    window.addEventListener("keydown", onKeyDown)
-    return () => window.removeEventListener("keydown", onKeyDown)
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
   }, [lightbox])
 
   const handleOpenProfile = (user) => {
@@ -285,58 +332,170 @@ export default function Dashboard() {
   }
 
   const handleUpload = async () => {
-    if (!postContent.trim() && !selectedFiles.length) return
-    await dispatch(
+    if ((!postContent.trim() && !selectedFiles.length) || postsState.isSubmitting) return
+    setActionError('')
+    setNeedsEmailVerification(false)
+
+    const res = await dispatch(
       createPost({
         file: selectedFiles[0] || null,
         files: selectedFiles,
         body: postContent,
       })
     )
-    setPostContent("")
+
+    if (createPost.rejected.match(res)) {
+      const code = res.payload?.code
+      setActionError(res.payload?.message || 'Could not publish post.')
+      if (code === 'EMAIL_NOT_VERIFIED') {
+        setNeedsEmailVerification(true)
+      }
+      return
+    }
+
+    setPostContent('')
     handleClearFiles()
-    dispatch(getAllposts())
   }
 
   const handleDeletePost = async (postId) => {
-    await dispatch(deletePost({ post_id: postId }))
-    dispatch(getAllposts())
+    const res = await dispatch(deletePost({ post_id: postId }))
+    if (deletePost.rejected.match(res)) {
+      setActionError(res.payload?.message || 'Could not delete post.')
+      return false
+    }
+    return true
+  }
+
+  const handleConfirmDeletePost = async () => {
+    if (!deleteTargetPost?._id || isDeleting) return
+    setIsDeleting(true)
+    try {
+      const ok = await handleDeletePost(deleteTargetPost._id)
+      if (ok) setDeleteTargetPost(null)
+    } finally {
+      setIsDeleting(false)
+    }
+  }
+
+  const handleCopyPostLink = async (post) => {
+    const postUrl = `${window.location.origin}/dashboard?postId=${post._id}`
+    try {
+      await navigator.clipboard.writeText(postUrl)
+      setCopiedPostId(post._id)
+      setTimeout(() => {
+        setCopiedPostId((prev) => (prev === post._id ? null : prev))
+      }, 1800)
+    } catch {
+      // Clipboard blocked in current context
+    }
+    setOpenMenuPostId(null)
+  }
+
+  const handleSaveEditedPost = async () => {
+    if (!editingPost?._id || isSavingEdit) return
+    const trimmed = editBody.trim()
+    if (!trimmed) return
+
+    setIsSavingEdit(true)
+    setActionError('')
+    try {
+      if (typeof postActions.updatePost === 'function') {
+        const res = await dispatch(
+          postActions.updatePost({ post_id: editingPost._id, body: trimmed })
+        )
+        if (postActions.updatePost.rejected?.match(res)) {
+          setActionError(res.payload?.message || 'Could not update post.')
+          return
+        }
+      } else {
+        setLocalEditedBodies((prev) => ({ ...prev, [editingPost._id]: trimmed }))
+      }
+      setEditingPost(null)
+      setEditBody('')
+    } finally {
+      setIsSavingEdit(false)
+    }
+  }
+
+  const handleToggleLike = async (postId) => {
+    if (!postId || isLikingPostId) return
+    setIsLikingPostId(postId)
+    try {
+      const res = await dispatch(incrementLikes({ post_id: postId }))
+      if (incrementLikes.rejected.match(res)) {
+        setActionError(res.payload?.message || 'Could not update like.')
+      }
+    } finally {
+      setIsLikingPostId(null)
+    }
   }
 
   const handleAddComment = async () => {
-    if (!commentText.trim() || !postsState.postId) return
-    await dispatch(postComment({ post_id: postsState.postId, commentBody: commentText }))
-    setCommentText("")
-    dispatch(getAllComments({ post_id: postsState.postId }))
-    dispatch(getAllposts())
+    if (!commentText.trim() || !postsState.postId || isSubmittingComment) return
+    setIsSubmittingComment(true)
+    setActionError('')
+    try {
+      const res = await dispatch(
+        postComment({ post_id: postsState.postId, commentBody: commentText })
+      )
+      if (postComment.rejected.match(res)) {
+        setActionError(res.payload?.message || 'Could not add comment.')
+        return
+      }
+      setCommentText('')
+      dispatch(getAllComments({ post_id: postsState.postId }))
+    } finally {
+      setIsSubmittingComment(false)
+    }
   }
 
   const handleAddReply = async () => {
-    if (!replyText.trim() || !postsState.postId || !replyTarget?.commentId) return
-    await dispatch(
-      postComment({
-        post_id: postsState.postId,
-        commentBody: replyText.trim(),
-        parentCommentId: replyTarget.commentId,
-      })
-    )
-    setReplyText("")
-    setReplyTarget(null)
-    dispatch(getAllComments({ post_id: postsState.postId }))
-    dispatch(getAllposts())
+    if (
+      !replyText.trim() ||
+      !postsState.postId ||
+      !replyTarget?.commentId ||
+      isSubmittingComment
+    ) {
+      return
+    }
+    setIsSubmittingComment(true)
+    setActionError('')
+    try {
+      const res = await dispatch(
+        postComment({
+          post_id: postsState.postId,
+          commentBody: replyText.trim(),
+          parentCommentId: replyTarget.commentId,
+        })
+      )
+      if (postComment.rejected.match(res)) {
+        setActionError(res.payload?.message || 'Could not post reply.')
+        return
+      }
+      setReplyText('')
+      setReplyTarget(null)
+      dispatch(getAllComments({ post_id: postsState.postId }))
+    } finally {
+      setIsSubmittingComment(false)
+    }
   }
 
   const closeCommentsModal = () => {
     setReplyTarget(null)
-    setReplyText("")
+    setReplyText('')
     dispatch(resetpostId())
   }
 
+  // Adaptive photo grid (1, 2, 3, or 4+ with +N overflow tile) and broken-image filtering
   const renderPostMediaCollage = (post) => {
     const rawMedia = extractPostMedia(post)
     const validMedia = rawMedia
       .map((item, i) => {
-        const key = `${post._id}-${i}`
+        const rawKey =
+          typeof item === 'string'
+            ? item.trim()
+            : String(item?.filename || item?.url || item?.path || i)
+        const key = `${post._id}-${rawKey}`
         const url = resolveMediaUrl(item, '')
         return { key, url }
       })
@@ -502,33 +661,92 @@ export default function Dashboard() {
     )
   }
 
-  const currentUser = authState.user?.profile || authState.user || authState.profile
+  const currentUser =
+    authState.user?.profile || authState.user || authState.profile
 
   if (currentUser) {
     const userAvatar = resolveAvatarUrl(currentUser)
-
     const currentLoggedInId =
-      currentUser?.userId?._id ||
-      currentUser?._id ||
-      currentUser?.userId
+      currentUser?.userId?._id || currentUser?._id || currentUser?.userId
 
     return (
       <UserLayout>
         <DashboardLayout>
+          {actionError && (
+            <div
+              role="alert"
+              style={{
+                background: '#fef2f2',
+                border: '1px solid #fecaca',
+                color: '#b91c1c',
+                borderRadius: '10px',
+                padding: '10px 14px',
+                marginBottom: '12px',
+                fontSize: '0.88rem',
+                fontWeight: 600,
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '10px',
+                flexWrap: 'wrap',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                <span>{actionError}</span>
+                {needsEmailVerification && (
+                  <button
+                    type="button"
+                    disabled={authState.verificationLoading}
+                    onClick={() => dispatch(sendVerificationEmail())}
+                    style={{
+                      padding: '4px 10px',
+                      borderRadius: '6px',
+                      border: '1px solid #dc2626',
+                      background: '#fff',
+                      color: '#b91c1c',
+                      fontSize: '0.8rem',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {authState.verificationLoading ? 'Sending...' : 'Resend verification email'}
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setActionError('')
+                  setNeedsEmailVerification(false)
+                }}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: '#b91c1c',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                ✕
+              </button>
+            </div>
+          )}
+
           <div className={styles.scrollComponent}>
+            {/* Composer: supports text and up to 8 photo attachments */}
             <div
               className={styles.createPostContainer}
               style={{
-                display: "flex",
-                flexDirection: "column",
-                gap: "12px",
-                background: "#fff",
-                border: "1px solid #e2e8f0",
-                borderRadius: "12px",
-                padding: "16px",
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '12px',
+                background: '#fff',
+                border: '1px solid #e2e8f0',
+                borderRadius: '12px',
+                padding: '16px',
               }}
             >
-              <div style={{ display: "flex", gap: "12px", alignItems: "flex-start" }}>
+              <div style={{ display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
                 <img
                   className={styles.userprofile}
                   src={userAvatar}
@@ -538,10 +756,10 @@ export default function Dashboard() {
                     e.currentTarget.src = DEFAULT_AVATAR
                   }}
                   style={{
-                    width: "48px",
-                    height: "48px",
-                    borderRadius: "50%",
-                    objectFit: "cover",
+                    width: '48px',
+                    height: '48px',
+                    borderRadius: '50%',
+                    objectFit: 'cover',
                     flexShrink: 0,
                   }}
                 />
@@ -553,13 +771,13 @@ export default function Dashboard() {
                   className={styles.textArea}
                   rows={filePreviews.length ? 2 : 3}
                   style={{
-                    width: "100%",
-                    resize: "none",
-                    border: "1px solid #e2e8f0",
-                    borderRadius: "10px",
-                    padding: "10px 12px",
-                    fontSize: "0.95rem",
-                    outline: "none",
+                    width: '100%',
+                    resize: 'none',
+                    border: '1px solid #e2e8f0',
+                    borderRadius: '10px',
+                    padding: '10px 12px',
+                    fontSize: '0.95rem',
+                    outline: 'none',
                   }}
                 />
               </div>
@@ -567,34 +785,34 @@ export default function Dashboard() {
               {filePreviews.length > 0 && (
                 <div
                   style={{
-                    display: "grid",
-                    gridTemplateColumns: "repeat(auto-fill, minmax(110px, 1fr))",
-                    gap: "8px",
-                    padding: "8px",
-                    borderRadius: "10px",
-                    border: "1px solid #e2e8f0",
-                    background: "#f8fafc",
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fill, minmax(110px, 1fr))',
+                    gap: '8px',
+                    padding: '8px',
+                    borderRadius: '10px',
+                    border: '1px solid #e2e8f0',
+                    background: '#f8fafc',
                   }}
                 >
                   {filePreviews.map((src, idx) => (
                     <div
                       key={`${src}-${idx}`}
                       style={{
-                        position: "relative",
-                        borderRadius: "8px",
-                        overflow: "hidden",
-                        height: "105px",
-                        border: "1px solid #cbd5e1",
+                        position: 'relative',
+                        borderRadius: '8px',
+                        overflow: 'hidden',
+                        height: '105px',
+                        border: '1px solid #cbd5e1',
                       }}
                     >
                       <img
                         src={src}
                         alt={`Selected preview ${idx + 1}`}
                         style={{
-                          width: "100%",
-                          height: "100%",
-                          objectFit: "cover",
-                          display: "block",
+                          width: '100%',
+                          height: '100%',
+                          objectFit: 'cover',
+                          display: 'block',
                         }}
                       />
                       <button
@@ -602,21 +820,21 @@ export default function Dashboard() {
                         onClick={() => handleRemoveSelectedFile(idx)}
                         aria-label={`Remove image ${idx + 1}`}
                         style={{
-                          position: "absolute",
-                          top: "6px",
-                          right: "6px",
-                          width: "24px",
-                          height: "24px",
-                          borderRadius: "50%",
-                          border: "none",
-                          background: "rgba(15, 23, 42, 0.78)",
-                          color: "#fff",
-                          fontSize: "12px",
+                          position: 'absolute',
+                          top: '6px',
+                          right: '6px',
+                          width: '24px',
+                          height: '24px',
+                          borderRadius: '50%',
+                          border: 'none',
+                          background: 'rgba(15, 23, 42, 0.78)',
+                          color: '#fff',
+                          fontSize: '12px',
                           fontWeight: 700,
-                          cursor: "pointer",
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "center",
+                          cursor: 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
                         }}
                       >
                         ✕
@@ -628,27 +846,27 @@ export default function Dashboard() {
 
               <div
                 style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  borderTop: "1px solid #f1f5f9",
-                  paddingTop: "10px",
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  borderTop: '1px solid #f1f5f9',
+                  paddingTop: '10px',
                 }}
               >
-                <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
                   <label
                     htmlFor="fileUpload"
                     style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: "8px",
-                      cursor: "pointer",
-                      color: "#0a66c2",
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '8px',
+                      cursor: 'pointer',
+                      color: '#0a66c2',
                       fontWeight: 600,
-                      fontSize: "0.9rem",
-                      padding: "6px 12px",
-                      borderRadius: "8px",
-                      background: "#f0f7ff",
+                      fontSize: '0.9rem',
+                      padding: '6px 12px',
+                      borderRadius: '8px',
+                      background: '#f0f7ff',
                     }}
                   >
                     <svg
@@ -669,7 +887,7 @@ export default function Dashboard() {
                     <span>
                       {selectedFiles.length
                         ? `Add Photos (${selectedFiles.length}/${MAX_PHOTOS})`
-                        : "Photos"}
+                        : 'Photos'}
                     </span>
                   </label>
 
@@ -678,11 +896,11 @@ export default function Dashboard() {
                       type="button"
                       onClick={handleClearFiles}
                       style={{
-                        background: "none",
-                        border: "none",
-                        color: "#64748b",
-                        fontSize: "0.82rem",
-                        cursor: "pointer",
+                        background: 'none',
+                        border: 'none',
+                        color: '#64748b',
+                        fontSize: '0.82rem',
+                        cursor: 'pointer',
                         fontWeight: 600,
                       }}
                     >
@@ -704,19 +922,21 @@ export default function Dashboard() {
                 {(postContent.trim().length > 0 || selectedFiles.length > 0) && (
                   <button
                     type="button"
+                    disabled={postsState.isSubmitting}
                     onClick={handleUpload}
                     className={styles.uploadButton}
                     style={{
-                      background: "#0a66c2",
-                      color: "#fff",
-                      border: "none",
-                      padding: "8px 20px",
-                      borderRadius: "20px",
+                      background: '#0a66c2',
+                      color: '#fff',
+                      border: 'none',
+                      padding: '8px 20px',
+                      borderRadius: '20px',
                       fontWeight: 600,
-                      cursor: "pointer",
+                      cursor: postsState.isSubmitting ? 'not-allowed' : 'pointer',
+                      opacity: postsState.isSubmitting ? 0.65 : 1,
                     }}
                   >
-                    Post
+                    {postsState.isSubmitting ? 'Posting...' : 'Post'}
                   </button>
                 )}
               </div>
@@ -728,20 +948,25 @@ export default function Dashboard() {
                 const postOwnerId = post.userId?._id || post.userId
                 const isOwner = String(postOwnerId) === String(currentLoggedInId)
                 const isHighlighted = targetPostId && String(post._id) === targetPostId
+                const displayBody =
+                  localEditedBodies[post._id] !== undefined
+                    ? localEditedBodies[post._id]
+                    : post.body
 
-                const isLikedByMe = Array.isArray(post.likes) && post.likes.some(
-                  (id) => String(id) === String(currentLoggedInId)
-                )
+                const isLikedByMe =
+                  Array.isArray(post.likes) &&
+                  post.likes.some((id) => String(id) === String(currentLoggedInId))
 
                 const likesCount = Array.isArray(post.likes)
                   ? post.likes.length
-                  : (post.likes || 0)
+                  : post.likes || 0
 
-                const commentsCount = typeof post.comments === "number"
-                  ? post.comments
-                  : Array.isArray(post.comments)
-                  ? post.comments.length
-                  : 0
+                const commentsCount =
+                  typeof post.comments === 'number'
+                    ? post.comments
+                    : Array.isArray(post.comments)
+                    ? post.comments.length
+                    : 0
 
                 const postTimeLabel = formatPostTime(post.createdAt)
                 const postTimeTitle = post.createdAt
@@ -761,8 +986,8 @@ export default function Dashboard() {
                     style={
                       isHighlighted
                         ? {
-                            outline: "2px solid #0a66c2",
-                            boxShadow: "0 0 0 4px rgba(10, 102, 194, 0.12)",
+                            outline: '2px solid #0a66c2',
+                            boxShadow: '0 0 0 4px rgba(10, 102, 194, 0.12)',
                           }
                         : undefined
                     }
@@ -777,14 +1002,14 @@ export default function Dashboard() {
                           e.currentTarget.onerror = null
                           e.currentTarget.src = DEFAULT_AVATAR
                         }}
-                        style={{ cursor: "pointer" }}
+                        style={{ cursor: 'pointer' }}
                       />
 
-                      <div style={{ width: "100%" }}>
-                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", width: "100%" }}>
-                          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                      <div style={{ width: '100%' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                             <p
-                              style={{ fontWeight: "bold", margin: 0, cursor: "pointer" }}
+                              style={{ fontWeight: 'bold', margin: 0, cursor: 'pointer' }}
                               onClick={() => handleOpenProfile(post.userId)}
                             >
                               {post.userId?.name}
@@ -792,33 +1017,135 @@ export default function Dashboard() {
                             {postTimeLabel && (
                               <span
                                 title={postTimeTitle}
-                                style={{ color: "#6b7280", fontSize: "0.8rem" }}
+                                style={{ color: '#6b7280', fontSize: '0.8rem' }}
                               >
                                 - {postTimeLabel}
                               </span>
                             )}
                           </div>
 
-                          {isOwner && (
-                            <div
-                              onClick={() => handleDeletePost(post._id)}
-                              style={{ cursor: "pointer", display: "flex", alignItems: "center" }}
+                          <div
+                            data-post-menu-root="true"
+                            style={{ position: 'relative', flexShrink: 0 }}
+                          >
+                            <button
+                              type="button"
+                              aria-label="More post options"
+                              aria-expanded={openMenuPostId === post._id}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                setOpenMenuPostId((prev) =>
+                                  prev === post._id ? null : post._id
+                                )
+                              }}
+                              style={{
+                                width: '32px',
+                                height: '32px',
+                                borderRadius: '50%',
+                                border: 'none',
+                                background:
+                                  openMenuPostId === post._id ? '#f1f5f9' : 'transparent',
+                                color: '#475569',
+                                fontSize: '18px',
+                                lineHeight: 1,
+                                cursor: 'pointer',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                              }}
                             >
-                              <svg
-                                style={{ height: "20px", color: "red" }}
-                                xmlns="http://www.w3.org/2000/svg"
-                                fill="none"
-                                viewBox="0 0 24 24"
-                                strokeWidth={1.5}
-                                stroke="currentColor"
+                              •••
+                            </button>
+
+                            {openMenuPostId === post._id && (
+                              <div
+                                role="menu"
+                                style={{
+                                  position: 'absolute',
+                                  top: '36px',
+                                  right: 0,
+                                  minWidth: '198px',
+                                  background: '#fff',
+                                  border: '1px solid #e2e8f0',
+                                  borderRadius: '10px',
+                                  boxShadow: '0 10px 25px rgba(15, 23, 42, 0.14)',
+                                  padding: '6px 0',
+                                  zIndex: 50,
+                                }}
                               >
-                                <path strokeLinecap="round" strokeLinejoin="round" d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0" />
-                              </svg>
-                            </div>
-                          )}
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => handleCopyPostLink(post)}
+                                  style={{
+                                    width: '100%',
+                                    padding: '9px 14px',
+                                    border: 'none',
+                                    background: 'transparent',
+                                    color: '#0f172a',
+                                    fontSize: '0.88rem',
+                                    textAlign: 'left',
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  {copiedPostId === post._id
+                                    ? 'Link copied'
+                                    : 'Copy link to post'}
+                                </button>
+
+                                {isOwner && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        setOpenMenuPostId(null)
+                                        setEditingPost(post)
+                                        setEditBody(displayBody || '')
+                                      }}
+                                      style={{
+                                        width: '100%',
+                                        padding: '9px 14px',
+                                        border: 'none',
+                                        background: 'transparent',
+                                        color: '#0f172a',
+                                        fontSize: '0.88rem',
+                                        textAlign: 'left',
+                                        cursor: 'pointer',
+                                      }}
+                                    >
+                                      Edit post
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        setOpenMenuPostId(null)
+                                        setDeleteTargetPost(post)
+                                      }}
+                                      style={{
+                                        width: '100%',
+                                        padding: '9px 14px',
+                                        border: 'none',
+                                        background: 'transparent',
+                                        color: '#dc2626',
+                                        fontWeight: 600,
+                                        fontSize: '0.88rem',
+                                        textAlign: 'left',
+                                        cursor: 'pointer',
+                                      }}
+                                    >
+                                      Delete post
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            )}
+                          </div>
                         </div>
 
-                        <p style={{ color: "#4b5563", margin: "2px 0 0 0", fontSize: "0.85rem", fontWeight: "400" }}>
+                        <p style={{ color: '#4b5563', margin: '2px 0 0 0', fontSize: '0.85rem', fontWeight: '400' }}>
                           {post.userProfile?.currentPost ||
                             post.userProfile?.bio ||
                             post.userProfile?.headline ||
@@ -827,7 +1154,7 @@ export default function Dashboard() {
                             post.userId?.headline ||
                             ''}
                         </p>
-                        <p style={{ paddingTop: "0.8rem", margin: 0 }}>{post.body}</p>
+                        <p style={{ paddingTop: '0.8rem', margin: 0 }}>{displayBody}</p>
                       </div>
                     </div>
 
@@ -835,19 +1162,16 @@ export default function Dashboard() {
 
                     <div className={styles.optionsContainer}>
                       <div
-                        onClick={async () => {
-                          await dispatch(incrementLikes({ post_id: post._id }))
-                          dispatch(getAllposts())
-                        }}
+                        onClick={() => handleToggleLike(post._id)}
                         className={styles.singleoption__optioncontainer}
                       >
                         <svg
                           xmlns="http://www.w3.org/2000/svg"
-                          fill={isLikedByMe ? "currentColor" : "none"}
+                          fill={isLikedByMe ? 'currentColor' : 'none'}
                           viewBox="0 0 24 24"
                           strokeWidth={1.5}
                           stroke="currentColor"
-                          style={{ color: isLikedByMe ? "#0a66c2" : "inherit" }}
+                          style={{ color: isLikedByMe ? '#0a66c2' : 'inherit' }}
                         >
                           <path strokeLinecap="round" strokeLinejoin="round" d="M6.633 10.25c.806 0 1.533-.446 2.031-1.08a9.041 9.041 0 0 1 2.861-2.4c.723-.384 1.35-.956 1.653-1.715a4.498 4.498 0 0 0 .322-1.672V2.75a.75.75 0 0 1 .75-.75 2.25 2.25 0 0 1 2.25 2.25c0 1.152-.26 2.243-.723 3.218-.266.558.107 1.282.725 1.282m0 0h3.126c1.026 0 1.945.694 2.054 1.715.045.422.068.85.068 1.285a11.95 11.95 0 0 1-2.649 7.521c-.388.482-.987.729-1.605.729H13.48c-.483 0-.964-.078-1.423-.23l-3.114-1.04a4.501 4.501 0 0 0-1.423-.23H5.904m10.598-9.75H14.25M5.904 18.5c.083.205.173.405.27.602.197.4-.078.898-.523.898h-.908c-.889 0-1.713-.518-1.972-1.368a12 12 0 0 1-.521-3.507c0-1.553.295-3.036.831-4.398C3.387 9.953 4.167 9.5 5 9.5h1.053c.472 0 .745.556.5.96a8.958 8.958 0 0 0-1.302 4.665c0 1.194.232 2.333.654 3.375Z" />
                         </svg>
@@ -873,13 +1197,20 @@ export default function Dashboard() {
                             try {
                               await navigator.share({
                                 title: 'CareerLoop Post',
-                                text: post.body,
+                                text: displayBody,
                                 url: postUrl,
                               })
-                            } catch (err) {}
+                            } catch (_) {}
                           } else {
-                            await navigator.clipboard.writeText(postUrl)
-                            alert("Post link copied to clipboard!")
+                            try {
+                              await navigator.clipboard.writeText(postUrl)
+                              setCopiedPostId(post._id)
+                              setTimeout(() => {
+                                setCopiedPostId((prev) =>
+                                  prev === post._id ? null : prev
+                                )
+                              }, 1800)
+                            } catch (_) {}
                           }
                         }}
                         className={styles.singleoption__optioncontainer}
@@ -894,6 +1225,168 @@ export default function Dashboard() {
               })}
             </div>
           </div>
+
+          {editingPost && (
+            <div
+              onClick={() => {
+                if (!isSavingEdit) {
+                  setEditingPost(null)
+                  setEditBody('')
+                }
+              }}
+              style={{
+                position: 'fixed',
+                inset: 0,
+                background: 'rgba(15, 23, 42, 0.55)',
+                zIndex: 9998,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                padding: '16px',
+              }}
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  width: '100%',
+                  maxWidth: '480px',
+                  background: '#fff',
+                  borderRadius: '12px',
+                  padding: '20px',
+                  boxShadow: '0 20px 40px rgba(0, 0, 0, 0.2)',
+                }}
+              >
+                <h3 style={{ margin: '0 0 10px', fontSize: '1.05rem', color: '#0f172a' }}>
+                  Edit post
+                </h3>
+                <textarea
+                  value={editBody}
+                  onChange={(e) => setEditBody(e.target.value)}
+                  rows={4}
+                  style={{
+                    width: '100%',
+                    resize: 'vertical',
+                    border: '1px solid #cbd5e1',
+                    borderRadius: '10px',
+                    padding: '10px 12px',
+                    fontSize: '0.95rem',
+                    outline: 'none',
+                    marginBottom: '14px',
+                  }}
+                />
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+                  <button
+                    type="button"
+                    disabled={isSavingEdit}
+                    onClick={() => {
+                      setEditingPost(null)
+                      setEditBody('')
+                    }}
+                    style={{
+                      padding: '8px 16px',
+                      borderRadius: '999px',
+                      border: '1px solid #cbd5e1',
+                      background: '#fff',
+                      color: '#334155',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSavingEdit || !editBody.trim()}
+                    onClick={handleSaveEditedPost}
+                    style={{
+                      padding: '8px 18px',
+                      borderRadius: '999px',
+                      border: 'none',
+                      background: '#0a66c2',
+                      color: '#fff',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      opacity: isSavingEdit || !editBody.trim() ? 0.65 : 1,
+                    }}
+                  >
+                    {isSavingEdit ? 'Saving...' : 'Save changes'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {deleteTargetPost && (
+            <div
+              onClick={() => {
+                if (!isDeleting) setDeleteTargetPost(null)
+              }}
+              style={{
+                position: 'fixed',
+                inset: 0,
+                background: 'rgba(15, 23, 42, 0.55)',
+                zIndex: 9998,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                padding: '16px',
+              }}
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  width: '100%',
+                  maxWidth: '400px',
+                  background: '#fff',
+                  borderRadius: '12px',
+                  padding: '20px',
+                  boxShadow: '0 20px 40px rgba(0, 0, 0, 0.2)',
+                }}
+              >
+                <h3 style={{ margin: '0 0 8px', fontSize: '1.05rem', color: '#0f172a' }}>
+                  Delete post?
+                </h3>
+                <p style={{ margin: '0 0 18px', fontSize: '0.9rem', color: '#475569', lineHeight: 1.45 }}>
+                  Are you sure you want to delete this post? This action cannot be undone.
+                </p>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+                  <button
+                    type="button"
+                    disabled={isDeleting}
+                    onClick={() => setDeleteTargetPost(null)}
+                    style={{
+                      padding: '8px 16px',
+                      borderRadius: '999px',
+                      border: '1px solid #cbd5e1',
+                      background: '#fff',
+                      color: '#334155',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isDeleting}
+                    onClick={handleConfirmDeletePost}
+                    style={{
+                      padding: '8px 18px',
+                      borderRadius: '999px',
+                      border: 'none',
+                      background: '#dc2626',
+                      color: '#fff',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      opacity: isDeleting ? 0.65 : 1,
+                    }}
+                  >
+                    {isDeleting ? 'Deleting...' : 'Delete post'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
 
           {lightbox && (
             <div
@@ -1009,11 +1502,8 @@ export default function Dashboard() {
             </div>
           )}
 
-          {postsState.postId !== "" && (
-            <div
-              onClick={closeCommentsModal}
-              className={styles.commentsContainer}
-            >
+          {postsState.postId !== '' && (
+            <div onClick={closeCommentsModal} className={styles.commentsContainer}>
               <div
                 onClick={(e) => e.stopPropagation()}
                 className={styles.allCommentsContainer}
@@ -1021,6 +1511,7 @@ export default function Dashboard() {
                 <div className={styles.commentsHeader}>
                   <h3>Comments</h3>
                   <button
+                    type="button"
                     onClick={closeCommentsModal}
                     className={styles.closeCommentBtn}
                   >
@@ -1035,36 +1526,38 @@ export default function Dashboard() {
                     value={commentText}
                     onChange={(e) => setCommentText(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter") handleAddComment()
+                      if (e.key === 'Enter') handleAddComment()
                     }}
                     className={styles.commentInputField}
                   />
                   <button
+                    type="button"
+                    disabled={isSubmittingComment}
                     onClick={handleAddComment}
                     className={styles.commentSubmitBtn}
                   >
-                    Post
+                    {isSubmittingComment ? 'Posting...' : 'Post'}
                   </button>
                 </div>
 
                 {replyTarget && (
                   <div
                     style={{
-                      backgroundColor: "#f0f7ff",
-                      border: "1px solid #bfdbfe",
-                      borderRadius: "10px",
-                      padding: "0.55rem 0.7rem",
-                      marginBottom: "0.75rem",
+                      backgroundColor: '#f0f7ff',
+                      border: '1px solid #bfdbfe',
+                      borderRadius: '10px',
+                      padding: '0.55rem 0.7rem',
+                      marginBottom: '0.75rem',
                     }}
                   >
                     <div
                       style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                        marginBottom: "0.4rem",
-                        fontSize: "0.8rem",
-                        color: "#1e40af",
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        marginBottom: '0.4rem',
+                        fontSize: '0.8rem',
+                        color: '#1e40af',
                         fontWeight: 600,
                       }}
                     >
@@ -1073,13 +1566,13 @@ export default function Dashboard() {
                         type="button"
                         onClick={() => {
                           setReplyTarget(null)
-                          setReplyText("")
+                          setReplyText('')
                         }}
                         style={{
-                          background: "none",
-                          border: "none",
-                          color: "#1e40af",
-                          cursor: "pointer",
+                          background: 'none',
+                          border: 'none',
+                          color: '#1e40af',
+                          cursor: 'pointer',
                           fontWeight: 700,
                           padding: 0,
                         }}
@@ -1087,7 +1580,7 @@ export default function Dashboard() {
                         ✕
                       </button>
                     </div>
-                    <div style={{ display: "flex", gap: "0.4rem", alignItems: "center" }}>
+                    <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
                       <input
                         ref={replyInputRef}
                         type="text"
@@ -1095,18 +1588,19 @@ export default function Dashboard() {
                         value={replyText}
                         onChange={(e) => setReplyText(e.target.value)}
                         onKeyDown={(e) => {
-                          if (e.key === "Enter") handleAddReply()
+                          if (e.key === 'Enter') handleAddReply()
                         }}
                         className={styles.commentInputField}
-                        style={{ padding: "0.45rem 0.7rem", fontSize: "0.85rem" }}
+                        style={{ padding: '0.45rem 0.7rem', fontSize: '0.85rem' }}
                       />
                       <button
                         type="button"
+                        disabled={isSubmittingComment}
                         onClick={handleAddReply}
                         className={styles.commentSubmitBtn}
-                        style={{ padding: "0.45rem 0.85rem", fontSize: "0.85rem" }}
+                        style={{ padding: '0.45rem 0.85rem', fontSize: '0.85rem' }}
                       >
-                        Reply
+                        {isSubmittingComment ? 'Replying...' : 'Reply'}
                       </button>
                     </div>
                   </div>
@@ -1116,13 +1610,13 @@ export default function Dashboard() {
                   {postsState.comments && postsState.comments.length > 0 ? (
                     postsState.comments.map((comm) => {
                       const commenter = comm.userId || {}
-                      const commenterName = commenter.name || "User"
+                      const commenterName = commenter.name || 'User'
                       const commenterHeadline =
                         comm.userProfile?.currentPost ||
                         comm.userProfile?.headline ||
                         commenter.currentPost ||
                         commenter.headline ||
-                        ""
+                        ''
                       const commentTimeLabel = formatPostTime(comm.createdAt)
                       const commentTimeTitle = comm.createdAt
                         ? new Date(comm.createdAt).toLocaleString('en-IN')
@@ -1141,32 +1635,32 @@ export default function Dashboard() {
                               e.currentTarget.onerror = null
                               e.currentTarget.src = DEFAULT_AVATAR
                             }}
-                            style={{ cursor: "pointer" }}
+                            style={{ cursor: 'pointer' }}
                           />
                           <div className={styles.commentContentBubble} style={{ flex: 1, minWidth: 0 }}>
                             <div
                               className={styles.commentUserInfo}
                               style={{
-                                display: "flex",
-                                flexDirection: "column",
-                                alignItems: "flex-start",
-                                gap: "1px",
+                                display: 'flex',
+                                flexDirection: 'column',
+                                alignItems: 'flex-start',
+                                gap: '1px',
                               }}
                             >
-                              <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                                 <button
                                   type="button"
                                   onClick={() => handleOpenProfile(commenter)}
                                   style={{
-                                    background: "none",
-                                    border: "none",
+                                    background: 'none',
+                                    border: 'none',
                                     padding: 0,
                                     margin: 0,
                                     fontWeight: 700,
-                                    fontSize: "0.9rem",
-                                    color: "#0f172a",
-                                    cursor: "pointer",
-                                    textAlign: "left",
+                                    fontSize: '0.9rem',
+                                    color: '#0f172a',
+                                    cursor: 'pointer',
+                                    textAlign: 'left',
                                   }}
                                 >
                                   {commenterName}
@@ -1174,7 +1668,7 @@ export default function Dashboard() {
                                 {commentTimeLabel && (
                                   <span
                                     title={commentTimeTitle}
-                                    style={{ color: "#6b7280", fontSize: "0.75rem" }}
+                                    style={{ color: '#6b7280', fontSize: '0.75rem' }}
                                   >
                                     - {commentTimeLabel}
                                   </span>
@@ -1198,30 +1692,30 @@ export default function Dashboard() {
                               )}
                             </div>
 
-                            <p className={styles.commentBodyText} style={{ marginTop: "0.35rem" }}>
+                            <p className={styles.commentBodyText} style={{ marginTop: '0.35rem' }}>
                               {comm.comment || comm.body}
                             </p>
 
-                            <div style={{ marginTop: "0.35rem" }}>
+                            <div style={{ marginTop: '0.35rem' }}>
                               <button
                                 type="button"
                                 onClick={() => {
                                   if (isSelectedForReply) {
                                     setReplyTarget(null)
-                                    setReplyText("")
+                                    setReplyText('')
                                   } else {
                                     setReplyTarget({ commentId: comm._id, name: commenterName })
-                                    setReplyText("")
+                                    setReplyText('')
                                   }
                                 }}
                                 style={{
-                                  background: "none",
-                                  border: "none",
+                                  background: 'none',
+                                  border: 'none',
                                   padding: 0,
-                                  fontSize: "0.78rem",
+                                  fontSize: '0.78rem',
                                   fontWeight: 600,
-                                  color: isSelectedForReply ? "#0a66c2" : "#475569",
-                                  cursor: "pointer",
+                                  color: isSelectedForReply ? '#0a66c2' : '#475569',
+                                  cursor: 'pointer',
                                 }}
                               >
                                 Reply
@@ -1246,7 +1740,7 @@ export default function Dashboard() {
   return (
     <UserLayout>
       <DashboardLayout>
-        <h2>{authChecked ? "Redirecting..." : "Loading..."}</h2>
+        <h2>{authChecked ? 'Redirecting...' : 'Loading...'}</h2>
       </DashboardLayout>
     </UserLayout>
   )

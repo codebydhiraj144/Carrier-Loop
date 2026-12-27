@@ -20,15 +20,32 @@ const DEFAULT_AVATAR =
 const DEFAULT_BANNER =
   'https://images.unsplash.com/photo-1579546929518-9e396f3cc809?auto=format&fit=crop&w=1000&q=80';
 
-const buildAssetUrl = (assetPath) => {
-  if (!assetPath) return '';
+const buildAssetUrl = (assetPath, fallback = '') => {
+  if (!assetPath || String(assetPath).includes('default.jpg')) return fallback;
   const str = String(assetPath).trim();
+  if (!str) return fallback;
   if (/^(https?:\/\/|data:|blob:)/i.test(str)) return str;
   const cleaned = str
     .replace(/\\/g, '/')
     .replace(/^\/?uploads\//i, '')
     .replace(/^\/+/, '');
-  return `${BASE_URL.replace(/\/+$/, '')}/uploads/${cleaned}`;
+  return `${BASE_URL.replace(/\/+$/, '')}/uploads/${encodeURI(cleaned)}`;
+};
+
+const getSafeExternalUrl = (rawLink) => {
+  const trimmed = String(rawLink || '').trim();
+  if (!trimmed) return '';
+  const candidate = /^https?:\/\//i.test(trimmed)
+    ? trimmed
+    : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+      ? parsed.toString()
+      : '';
+  } catch {
+    return '';
+  }
 };
 
 function extractPostMedia(post) {
@@ -59,7 +76,9 @@ function extractPostMedia(post) {
     const key =
       typeof item === 'string'
         ? item.trim()
-        : String(item?.filename || item?.url || item?.path || JSON.stringify(item));
+        : String(
+            item?.filename || item?.url || item?.path || JSON.stringify(item)
+          );
     if (!key || seen.has(key)) continue;
     seen.add(key);
     unique.push(item);
@@ -87,7 +106,8 @@ function formatPostTime(dateValue) {
   return date.toLocaleDateString('en-IN', {
     day: 'numeric',
     month: 'short',
-    year: date.getFullYear() !== new Date().getFullYear() ? 'numeric' : undefined,
+    year:
+      date.getFullYear() !== new Date().getFullYear() ? 'numeric' : undefined,
   });
 }
 
@@ -111,15 +131,23 @@ export default function ViewProfile() {
   const [openMenuPostId, setOpenMenuPostId] = useState(null);
   const [pendingDeletePostId, setPendingDeletePostId] = useState(null);
   const [isDeletingPost, setIsDeletingPost] = useState(false);
+  const [likingPostIds, setLikingPostIds] = useState({});
   const [brokenMediaKeys, setBrokenMediaKeys] = useState({});
   const [lightbox, setLightbox] = useState(null);
+  const [isApplicantOfRecruiter, setIsApplicantOfRecruiter] = useState(false);
 
-  const loggedInUser = authState.user?.profile || authState.user || authState.profile;
+  const loggedInUser =
+    authState.user?.profile || authState.user || authState.profile;
   const currentLoggedInId =
     loggedInUser?.userId?._id || loggedInUser?._id || loggedInUser?.userId;
+  const loggedInRole = String(loggedInUser?.role || authState?.role || '')
+    .trim()
+    .toLowerCase();
 
   useEffect(() => {
     if (!router.isReady || !username) return;
+
+    let cancelled = false;
 
     const fetchUserProfile = async () => {
       try {
@@ -132,29 +160,50 @@ export default function ViewProfile() {
           '/user/get_user_profile_and_user_based_username',
           { params: { username } }
         );
+        if (cancelled) return;
 
-        const profileData = response.data.profile || response.data.user || response.data;
+        const profileData =
+          response.data.profile || response.data.user || response.data;
         if (!profileData) {
           setErrorMsg('Profile not found');
         } else {
           setUserProfile(profileData);
         }
       } catch (err) {
+        if (cancelled) return;
         console.error('Error fetching user profile:', err);
         setErrorMsg(err.response?.data?.message || 'Profile not found');
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     };
 
     fetchUserProfile();
+    return () => {
+      cancelled = true;
+    };
   }, [router.isReady, username, dispatch]);
 
-  const user = userProfile?.userId || userProfile || {};
+  const user = userProfile?.userId || userProfile?.user || userProfile || {};
+  const viewedRole = String(
+    user?.role || userProfile?.role || userProfile?.userId?.role || ''
+  )
+    .trim()
+    .toLowerCase();
+  const isViewedRecruiter = viewedRole === 'recruiter';
+  const viewedCompany = String(
+    user?.companyName ||
+      userProfile?.companyName ||
+      userProfile?.userId?.companyName ||
+      ''
+  ).trim();
+
   const rawAvatar = user?.profilepicture || user?.profilePicture;
-  const avatarSrc = rawAvatar ? buildAssetUrl(rawAvatar) : DEFAULT_AVATAR;
-  const bannerSrc = user?.coverPicture ? buildAssetUrl(user.coverPicture) : DEFAULT_BANNER;
-  const bioText = userProfile?.bio || userProfile?.currentPost || user?.bio || '';
+  const avatarSrc = buildAssetUrl(rawAvatar, DEFAULT_AVATAR);
+  const rawBanner = user?.coverPicture || user?.coverpicture;
+  const bannerSrc = buildAssetUrl(rawBanner, DEFAULT_BANNER);
+  const bioText =
+    userProfile?.bio || userProfile?.currentPost || user?.bio || '';
 
   const targetUserId =
     userProfile?.userId?._id ||
@@ -171,27 +220,81 @@ export default function ViewProfile() {
     Boolean(currentLoggedInId && targetUserId) &&
     String(currentLoggedInId) === String(targetUserId);
 
+  const canShowDownloadResume =
+    !isViewedRecruiter &&
+    (isOwnProfile || (loggedInRole === 'recruiter' && isApplicantOfRecruiter));
+
   useEffect(() => {
+    let cancelled = false;
+
+    const checkRecruiterApplicantAccess = async () => {
+      const token = localStorage.getItem('token');
+      if (
+        !token ||
+        !targetUserId ||
+        isOwnProfile ||
+        isViewedRecruiter ||
+        loggedInRole !== 'recruiter'
+      ) {
+        if (!cancelled) setIsApplicantOfRecruiter(false);
+        return;
+      }
+
+      try {
+        const res = await clientServer.get('/applications/recruiter');
+        if (cancelled) return;
+        const apps = res.data?.applications || [];
+        const matched = apps.some((app) => {
+          const applicantId =
+            app?.applicantId?._id || app?.applicantId?.id || app?.applicantId;
+          return String(applicantId) === String(targetUserId);
+        });
+        setIsApplicantOfRecruiter(matched);
+      } catch (e) {
+        if (!cancelled) {
+          console.error('Could not verify recruiter applicant access', e);
+          setIsApplicantOfRecruiter(false);
+        }
+      }
+    };
+
+    checkRecruiterApplicantAccess();
+    return () => {
+      cancelled = true;
+    };
+  }, [targetUserId, isOwnProfile, isViewedRecruiter, loggedInRole]);
+
+  useEffect(() => {
+    let cancelled = false;
+
     const checkExistingConnection = async () => {
       const token = localStorage.getItem('token');
       if (!token || !targetUserId || isOwnProfile) return;
 
       try {
         const sentRes = await clientServer.get('/user/getConnectionRequests');
+        if (cancelled) return;
         const sentRequests = sentRes.data?.connections || sentRes.data || [];
 
         const outgoingReq = sentRequests.find((req) => {
-          const connId = req.connectionId?._id || req.connectionId?.id || req.connectionId;
+          const connId =
+            req.connectionId?._id || req.connectionId?.id || req.connectionId;
           return String(connId) === String(targetUserId);
         });
 
         if (outgoingReq) {
-          setConnectStatus(outgoingReq.status_accepted === true ? 'Connected' : 'Pending');
+          setConnectStatus(
+            outgoingReq.status_accepted === true ? 'Connected' : 'Pending'
+          );
           return;
         }
 
-        const incomingRes = await clientServer.get('/user/user_connection_request');
-        const incomingRequests = incomingRes.data?.connections || incomingRes.data || [];
+        const incomingRes = await clientServer.get(
+          '/user/user_connection_request'
+        );
+        if (cancelled) return;
+        const incomingRequests =
+          incomingRes.data?.connections || incomingRes.data || [];
 
         const incomingReq = incomingRequests.find((req) => {
           const senderId = req.userId?._id || req.userId?.id || req.userId;
@@ -200,18 +303,25 @@ export default function ViewProfile() {
 
         if (incomingReq) {
           setConnectStatus(
-            incomingReq.status_accepted === true ? 'Connected' : 'Accept Request'
+            incomingReq.status_accepted === true
+              ? 'Connected'
+              : 'Accept Request'
           );
           return;
         }
 
         setConnectStatus('Connect');
       } catch (e) {
-        console.error('Could not check connection status', e);
+        if (!cancelled) {
+          console.error('Could not check connection status', e);
+        }
       }
     };
 
     checkExistingConnection();
+    return () => {
+      cancelled = true;
+    };
   }, [targetUserId, isOwnProfile]);
 
   useEffect(() => {
@@ -225,7 +335,11 @@ export default function ViewProfile() {
 
   useEffect(() => {
     if (!openMenuPostId && !pendingDeletePostId) return;
-    const onDocClick = () => setOpenMenuPostId(null);
+    const onDocClick = (e) => {
+      if (!e.target?.closest?.('[data-post-menu-root="true"]')) {
+        setOpenMenuPostId(null);
+      }
+    };
     const onKeyDown = (e) => {
       if (e.key === 'Escape') {
         setOpenMenuPostId(null);
@@ -246,13 +360,18 @@ export default function ViewProfile() {
       if (e.key === 'Escape') setLightbox(null);
       if (e.key === 'ArrowRight') {
         setLightbox((prev) =>
-          prev ? { ...prev, index: (prev.index + 1) % prev.urls.length } : null
+          prev
+            ? { ...prev, index: (prev.index + 1) % prev.urls.length }
+            : null
         );
       }
       if (e.key === 'ArrowLeft') {
         setLightbox((prev) =>
           prev
-            ? { ...prev, index: (prev.index - 1 + prev.urls.length) % prev.urls.length }
+            ? {
+                ...prev,
+                index: (prev.index - 1 + prev.urls.length) % prev.urls.length,
+              }
             : null
         );
       }
@@ -263,7 +382,10 @@ export default function ViewProfile() {
 
   const handleSendConnection = async () => {
     const token = localStorage.getItem('token');
-    if (!token || !targetUserId || isSending) return;
+    if (!token || !targetUserId || isSending) {
+      if (!token) router.push('/login');
+      return;
+    }
 
     if (connectStatus === 'Accept Request') {
       router.push('/my_connections');
@@ -290,6 +412,12 @@ export default function ViewProfile() {
   };
 
   const handleDownloadResume = () => {
+    if (!canShowDownloadResume) return;
+    const token = localStorage.getItem('token');
+    if (!token) {
+      router.push('/login');
+      return;
+    }
     const profileUsername = username || user?.username;
     if (!profileUsername) {
       alert('Username not found');
@@ -314,10 +442,29 @@ export default function ViewProfile() {
     }
   };
 
+  const handleToggleLike = async (postId) => {
+    const idStr = String(postId || '');
+    if (!idStr || likingPostIds[idStr]) return;
+    setLikingPostIds((prev) => ({ ...prev, [idStr]: true }));
+    try {
+      await dispatch(incrementLikes({ post_id: idStr }));
+      await dispatch(getAllposts());
+    } finally {
+      setLikingPostIds((prev) => {
+        const next = { ...prev };
+        delete next[idStr];
+        return next;
+      });
+    }
+  };
+
   const handleAddComment = async () => {
     if (!commentText.trim() || !postsState.postId) return;
     await dispatch(
-      postComment({ post_id: postsState.postId, commentBody: commentText.trim() })
+      postComment({
+        post_id: postsState.postId,
+        commentBody: commentText.trim(),
+      })
     );
     setCommentText('');
     dispatch(getAllComments({ post_id: postsState.postId }));
@@ -359,7 +506,9 @@ export default function ViewProfile() {
       return postAuthorId === profileUserId;
     }
 
-    const postUsername = String(p?.userId?.username || p?.user?.username || '')
+    const postUsername = String(
+      p?.userId?.username || p?.user?.username || ''
+    )
       .trim()
       .toLowerCase();
     return Boolean(viewedUsername && postUsername === viewedUsername);
@@ -370,7 +519,7 @@ export default function ViewProfile() {
     const mediaItems = rawMedia
       .map((item, idx) => {
         const key = `${post._id}-${idx}`;
-        const url = buildAssetUrl(item);
+        const url = buildAssetUrl(item, '');
         return { key, url };
       })
       .filter((m) => Boolean(m.url));
@@ -535,7 +684,19 @@ export default function ViewProfile() {
   const isDisabled =
     connectStatus === 'Pending' || connectStatus === 'Connected' || isSending;
 
-  const commentsList = Array.isArray(postsState.comments) ? postsState.comments : [];
+  const commentsList = Array.isArray(postsState.comments)
+    ? postsState.comments
+    : [];
+  const headlineText =
+    userProfile?.currentPost ||
+    userProfile?.headline ||
+    user?.currentPost ||
+    user?.headline ||
+    (isViewedRecruiter
+      ? viewedCompany
+        ? `Recruiter · ${viewedCompany}`
+        : 'Recruiter · Hiring Workspace'
+      : '');
 
   return (
     <UserLayout>
@@ -543,12 +704,22 @@ export default function ViewProfile() {
         <div className={styles.profileFeedContainer}>
           {loading ? (
             <div className={styles.profileHeroCard}>
-              <p style={{ textAlign: 'center', color: '#6b7280', padding: '2rem', margin: 0 }}>
+              <p
+                style={{
+                  textAlign: 'center',
+                  color: '#6b7280',
+                  padding: '2rem',
+                  margin: 0,
+                }}
+              >
                 Loading profile...
               </p>
             </div>
           ) : errorMsg ? (
-            <div className={styles.profileHeroCard} style={{ textAlign: 'center', padding: '2rem' }}>
+            <div
+              className={styles.profileHeroCard}
+              style={{ textAlign: 'center', padding: '2rem' }}
+            >
               <p style={{ color: '#dc2626', margin: 0 }}>{errorMsg}</p>
               <button
                 type="button"
@@ -588,19 +759,39 @@ export default function ViewProfile() {
                 <div className={styles.profileBody}>
                   <div className={styles.headerRow}>
                     <div>
-                      <h2 className={styles.name}>{user?.name || 'Member'}</h2>
-                      {(userProfile?.currentPost ||
-                        userProfile?.headline ||
-                        user?.currentPost ||
-                        user?.headline) && (
-                        <p className={styles.headline}>
-                          {userProfile?.currentPost ||
-                            userProfile?.headline ||
-                            user?.currentPost ||
-                            user?.headline}
-                        </p>
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '8px',
+                          flexWrap: 'wrap',
+                        }}
+                      >
+                        <h2 className={styles.name} style={{ margin: 0 }}>
+                          {user?.name || 'Member'}
+                        </h2>
+                        {isViewedRecruiter && (
+                          <span
+                            style={{
+                              background: '#eff6ff',
+                              color: '#1d4ed8',
+                              border: '1px solid #bfdbfe',
+                              borderRadius: '999px',
+                              padding: '2px 10px',
+                              fontSize: '0.78rem',
+                              fontWeight: 600,
+                            }}
+                          >
+                            Recruiter
+                          </span>
+                        )}
+                      </div>
+                      {headlineText && (
+                        <p className={styles.headline}>{headlineText}</p>
                       )}
-                      {user?.username && <p className={styles.handle}>@{user.username}</p>}
+                      {user?.username && (
+                        <p className={styles.handle}>@{user.username}</p>
+                      )}
                     </div>
 
                     <div className={styles.btnGroup}>
@@ -618,7 +809,8 @@ export default function ViewProfile() {
                           disabled={isDisabled}
                           onClick={handleSendConnection}
                           className={
-                            connectStatus === 'Pending' || connectStatus === 'Connected'
+                            connectStatus === 'Pending' ||
+                            connectStatus === 'Connected'
                               ? styles.requestedBtn
                               : styles.connectBtn
                           }
@@ -627,33 +819,57 @@ export default function ViewProfile() {
                         </button>
                       )}
 
-                      {connectStatus === 'Connected' && targetUserId && !isOwnProfile && (
-                        <button
-                          type="button"
-                          onClick={() => router.push(`/messages?userId=${targetUserId}`)}
-                          className={styles.connectBtn}
-                        >
-                          Message
-                        </button>
-                      )}
+                      {connectStatus === 'Connected' &&
+                        targetUserId &&
+                        !isOwnProfile && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              router.push(`/messages?userId=${targetUserId}`)
+                            }
+                            className={styles.connectBtn}
+                          >
+                            Message
+                          </button>
+                        )}
 
-                      <button
-                        type="button"
-                        onClick={handleDownloadResume}
-                        className={styles.resumeBtn}
-                      >
-                        Download Resume
-                      </button>
+                      {isViewedRecruiter ? (
+                        isOwnProfile && (
+                          <button
+                            type="button"
+                            onClick={() => router.push('/recruiter/dashboard')}
+                            className={styles.resumeBtn}
+                          >
+                            Hiring Workspace
+                          </button>
+                        )
+                      ) : (
+                        canShowDownloadResume && (
+                          <button
+                            type="button"
+                            onClick={handleDownloadResume}
+                            className={styles.resumeBtn}
+                          >
+                            Download Resume
+                          </button>
+                        )
+                      )}
                     </div>
                   </div>
 
                   <div className={styles.aboutBlock}>
                     <h3>About</h3>
                     {(() => {
-                      const text = bioText || 'No bio added yet.';
+                      const text =
+                        bioText ||
+                        (isViewedRecruiter
+                          ? 'Recruiter account on CareerLoop.'
+                          : 'No bio added yet.');
                       const isLongBio = text.length > 220;
                       const displayedText =
-                        isExpanded || !isLongBio ? text : `${text.slice(0, 220)}...`;
+                        isExpanded || !isLongBio
+                          ? text
+                          : `${text.slice(0, 220)}...`;
 
                       return (
                         <div>
@@ -693,227 +909,326 @@ export default function ViewProfile() {
                 </div>
               </div>
 
-              {userProfile?.pastWork && userProfile.pastWork.length > 0 && (
+              {isViewedRecruiter ? (
                 <div className={styles.section}>
-                  <h3>Experience</h3>
-                  {userProfile.pastWork.map((work, idx) => (
-                    <div
-                      key={idx}
-                      style={{
-                        marginBottom: idx < userProfile.pastWork.length - 1 ? '12px' : 0,
-                      }}
-                    >
-                      <strong>{work.position}</strong>
-                      <p style={{ margin: '4px 0', color: '#4b5563', fontSize: '0.9rem' }}>
-                        {work.company}
-                      </p>
-                      <div style={{ fontSize: '0.85rem', color: '#6b7280' }}>
-                        {work.years ? `${work.years} yrs` : ''}{' '}
-                        {work.description ? `• ${work.description}` : ''}
-                      </div>
-                    </div>
-                  ))}
+                  <h3>Hiring & Company</h3>
+                  <p
+                    style={{
+                      margin: '4px 0',
+                      color: '#374151',
+                      fontSize: '0.92rem',
+                    }}
+                  >
+                    <strong>Organization:</strong>{' '}
+                    {viewedCompany || 'Verified Recruiter'}
+                  </p>
+                  <p
+                    style={{
+                      margin: '4px 0',
+                      color: '#6b7280',
+                      fontSize: '0.88rem',
+                    }}
+                  >
+                    Candidate sections (resume, projects, education,
+                    certifications) are hidden for recruiter profiles.
+                  </p>
                 </div>
-              )}
-
-              {userProfile?.education && userProfile.education.length > 0 && (
-                <div className={styles.section}>
-                  <h3>Education</h3>
-                  {userProfile.education.map((edu, idx) => (
-                    <div
-                      key={idx}
-                      style={{
-                        marginBottom: idx < userProfile.education.length - 1 ? '12px' : 0,
-                      }}
-                    >
-                      <strong>{edu.school}</strong>
-                      <p style={{ margin: '4px 0', color: '#4b5563', fontSize: '0.9rem' }}>
-                        {edu.degree}
-                      </p>
-                      <div style={{ fontSize: '0.85rem', color: '#6b7280' }}>
-                        {edu.year ? `${edu.year}` : ''}{' '}
-                        {edu.percentage ? `• Grade/Score: ${edu.percentage}` : ''}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {userProfile?.certifications && userProfile.certifications.length > 0 && (
-                <div className={styles.section}>
-                  <h3>Certifications & Licenses</h3>
-                  {userProfile.certifications.map((cert, idx) => {
-                    const certMeta = [
-                      typeof cert === 'object' ? cert.issuer : '',
-                      typeof cert === 'object' ? cert.issueDate || cert.year : '',
-                    ]
-                      .filter(Boolean)
-                      .join(' • ');
-
-                    return (
-                      <div
-                        key={idx}
-                        style={{
-                          marginBottom:
-                            idx < userProfile.certifications.length - 1 ? '12px' : 0,
-                        }}
-                      >
-                        <strong>{typeof cert === 'string' ? cert : cert.title}</strong>
-                        {certMeta && (
-                          <div style={{ fontSize: '0.85rem', color: '#6b7280', marginTop: '4px' }}>
-                            {certMeta}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              {userProfile?.projects && userProfile.projects.length > 0 && (
-                <div className={styles.section}>
-                  <h3>Projects</h3>
-                  {userProfile.projects.map((proj, idx) => {
-                    const rawDesc = proj.description || '';
-                    let descList = [];
-                    if (Array.isArray(rawDesc)) {
-                      descList = rawDesc.flatMap((item) =>
-                        typeof item === 'string'
-                          ? item.split(/(?:\r?\n)+|\.\s+/)
-                          : [item]
-                      );
-                    } else if (typeof rawDesc === 'string') {
-                      descList = rawDesc.split(/(?:\r?\n)+|\.\s+/);
-                    }
-
-                    descList = descList
-                      .map((s) => (s != null ? String(s).trim() : ''))
-                      .filter(Boolean);
-
-                    const isProjectExpanded = expandedProjects[idx] || false;
-                    const hasManyPoints = descList.length > 2;
-                    const visiblePoints =
-                      isProjectExpanded || !hasManyPoints
-                        ? descList
-                        : descList.slice(0, 2);
-
-                    return (
-                      <div
-                        key={idx}
-                        style={{
-                          marginBottom:
-                            idx < userProfile.projects.length - 1 ? '14px' : 0,
-                        }}
-                      >
-                        <strong style={{ display: 'block', marginBottom: '4px' }}>
-                          {proj.title}
-                        </strong>
-
-                        {proj.techStack && (
-                          <p style={{ fontSize: '0.85rem', color: '#4b5563', margin: '0 0 8px 0' }}>
-                            <strong style={{ color: '#1f2937' }}>Tech Stack:</strong>{' '}
-                            {proj.techStack}
-                          </p>
-                        )}
-
-                        {descList.length > 0 ? (
-                          <div>
-                            <ul
-                              style={{
-                                margin: '6px 0 6px 20px',
-                                padding: 0,
-                                fontSize: '0.9rem',
-                                color: '#374151',
-                                lineHeight: 1.5,
-                              }}
-                            >
-                              {visiblePoints.map((point, pIdx) => {
-                                const cleaned = String(point).replace(/\.$/, '');
-                                return (
-                                  <li key={pIdx} style={{ marginBottom: '4px' }}>
-                                    {cleaned}.
-                                  </li>
-                                );
-                              })}
-                            </ul>
-
-                            {hasManyPoints && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setExpandedProjects((prev) => ({
-                                    ...prev,
-                                    [idx]: !isProjectExpanded,
-                                  }))
-                                }
-                                style={{
-                                  background: 'none',
-                                  border: 'none',
-                                  color: '#2563eb',
-                                  fontWeight: 600,
-                                  cursor: 'pointer',
-                                  padding: 0,
-                                  marginTop: '2px',
-                                  fontSize: '0.85rem',
-                                }}
-                              >
-                                {isProjectExpanded ? '...less' : '...more'}
-                              </button>
-                            )}
-                          </div>
-                        ) : (
-                          <p style={{ margin: '6px 0', fontSize: '0.9rem', color: '#374151' }}>
-                            {proj.description || ''}
-                          </p>
-                        )}
-
-                        {proj.link && (
-                          <a
-                            href={
-                              proj.link.startsWith('http')
-                                ? proj.link
-                                : `https://${proj.link}`
-                            }
-                            target="_blank"
-                            rel="noreferrer"
+              ) : (
+                <>
+                  {userProfile?.pastWork &&
+                    userProfile.pastWork.length > 0 && (
+                      <div className={styles.section}>
+                        <h3>Experience</h3>
+                        {userProfile.pastWork.map((work, idx) => (
+                          <div
+                            key={idx}
                             style={{
-                              fontSize: '0.85rem',
-                              display: 'inline-block',
-                              marginTop: '6px',
+                              marginBottom:
+                                idx < userProfile.pastWork.length - 1
+                                  ? '12px'
+                                  : 0,
                             }}
                           >
-                            View Project ↗
-                          </a>
-                        )}
+                            <strong>{work.position}</strong>
+                            <p
+                              style={{
+                                margin: '4px 0',
+                                color: '#4b5563',
+                                fontSize: '0.9rem',
+                              }}
+                            >
+                              {work.company}
+                            </p>
+                            <div
+                              style={{ fontSize: '0.85rem', color: '#6b7280' }}
+                            >
+                              {work.years ? `${work.years}` : ''}{' '}
+                              {work.description
+                                ? `• ${work.description}`
+                                : ''}
+                            </div>
+                          </div>
+                        ))}
                       </div>
-                    );
-                  })}
-                </div>
-              )}
+                    )}
 
-              {userProfile?.skills && userProfile.skills.length > 0 && (
-                <div className={styles.section}>
-                  <h3>Skills</h3>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
-                    {userProfile.skills.map((skill, idx) => (
-                      <span
-                        key={idx}
+                  {userProfile?.education &&
+                    userProfile.education.length > 0 && (
+                      <div className={styles.section}>
+                        <h3>Education</h3>
+                        {userProfile.education.map((edu, idx) => (
+                          <div
+                            key={idx}
+                            style={{
+                              marginBottom:
+                                idx < userProfile.education.length - 1
+                                  ? '12px'
+                                  : 0,
+                            }}
+                          >
+                            <strong>{edu.school}</strong>
+                            <p
+                              style={{
+                                margin: '4px 0',
+                                color: '#4b5563',
+                                fontSize: '0.9rem',
+                              }}
+                            >
+                              {edu.degree}
+                            </p>
+                            <div
+                              style={{ fontSize: '0.85rem', color: '#6b7280' }}
+                            >
+                              {edu.year ? `${edu.year}` : ''}{' '}
+                              {edu.percentage
+                                ? `• Grade/Score: ${edu.percentage}`
+                                : ''}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                  {userProfile?.certifications &&
+                    userProfile.certifications.length > 0 && (
+                      <div className={styles.section}>
+                        <h3>Certifications & Licenses</h3>
+                        {userProfile.certifications.map((cert, idx) => {
+                          const certMeta = [
+                            typeof cert === 'object' ? cert.issuer : '',
+                            typeof cert === 'object'
+                              ? cert.issueDate || cert.year
+                              : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' • ');
+
+                          return (
+                            <div
+                              key={idx}
+                              style={{
+                                marginBottom:
+                                  idx < userProfile.certifications.length - 1
+                                    ? '12px'
+                                    : 0,
+                              }}
+                            >
+                              <strong>
+                                {typeof cert === 'string' ? cert : cert.title}
+                              </strong>
+                              {certMeta && (
+                                <div
+                                  style={{
+                                    fontSize: '0.85rem',
+                                    color: '#6b7280',
+                                    marginTop: '4px',
+                                  }}
+                                >
+                                  {certMeta}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                  {userProfile?.projects && userProfile.projects.length > 0 && (
+                    <div className={styles.section}>
+                      <h3>Projects</h3>
+                      {userProfile.projects.map((proj, idx) => {
+                        const rawDesc = proj.description || '';
+                        let descList = [];
+                        if (Array.isArray(rawDesc)) {
+                          descList = rawDesc.flatMap((item) =>
+                            typeof item === 'string'
+                              ? item.split(/(?:\r?\n)+|\.\s+/)
+                              : [item]
+                          );
+                        } else if (typeof rawDesc === 'string') {
+                          descList = rawDesc.split(/(?:\r?\n)+|\.\s+/);
+                        }
+
+                        descList = descList
+                          .map((s) => (s != null ? String(s).trim() : ''))
+                          .filter(Boolean);
+
+                        const isProjectExpanded =
+                          expandedProjects[idx] || false;
+                        const hasManyPoints = descList.length > 2;
+                        const visiblePoints =
+                          isProjectExpanded || !hasManyPoints
+                            ? descList
+                            : descList.slice(0, 2);
+
+                        const safeLink = getSafeExternalUrl(proj.link);
+
+                        return (
+                          <div
+                            key={idx}
+                            style={{
+                              marginBottom:
+                                idx < userProfile.projects.length - 1
+                                  ? '14px'
+                                  : 0,
+                            }}
+                          >
+                            <strong
+                              style={{ display: 'block', marginBottom: '4px' }}
+                            >
+                              {proj.title}
+                            </strong>
+
+                            {proj.techStack && (
+                              <p
+                                style={{
+                                  fontSize: '0.85rem',
+                                  color: '#4b5563',
+                                  margin: '0 0 8px 0',
+                                }}
+                              >
+                                <strong style={{ color: '#1f2937' }}>
+                                  Tech Stack:
+                                </strong>{' '}
+                                {proj.techStack}
+                              </p>
+                            )}
+
+                            {descList.length > 0 ? (
+                              <div>
+                                <ul
+                                  style={{
+                                    margin: '6px 0 6px 20px',
+                                    padding: 0,
+                                    fontSize: '0.9rem',
+                                    color: '#374151',
+                                    lineHeight: 1.5,
+                                  }}
+                                >
+                                  {visiblePoints.map((point, pIdx) => {
+                                    const cleaned = String(point).replace(
+                                      /\.$/,
+                                      ''
+                                    );
+                                    return (
+                                      <li
+                                        key={pIdx}
+                                        style={{ marginBottom: '4px' }}
+                                      >
+                                        {cleaned}.
+                                      </li>
+                                    );
+                                  })}
+                                </ul>
+
+                                {hasManyPoints && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedProjects((prev) => ({
+                                        ...prev,
+                                        [idx]: !isProjectExpanded,
+                                      }))
+                                    }
+                                    style={{
+                                      background: 'none',
+                                      border: 'none',
+                                      color: '#2563eb',
+                                      fontWeight: 600,
+                                      cursor: 'pointer',
+                                      padding: 0,
+                                      marginTop: '2px',
+                                      fontSize: '0.85rem',
+                                    }}
+                                  >
+                                    {isProjectExpanded ? '...less' : '...more'}
+                                  </button>
+                                )}
+                              </div>
+                            ) : (
+                              <p
+                                style={{
+                                  margin: '6px 0',
+                                  fontSize: '0.9rem',
+                                  color: '#374151',
+                                }}
+                              >
+                                {proj.description || ''}
+                              </p>
+                            )}
+
+                            {safeLink && (
+                              <a
+                                href={safeLink}
+                                target="_blank"
+                                rel="noreferrer noopener"
+                                style={{
+                                  fontSize: '0.85rem',
+                                  display: 'inline-block',
+                                  marginTop: '6px',
+                                }}
+                              >
+                                View Project ↗
+                              </a>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {userProfile?.skills && userProfile.skills.length > 0 && (
+                    <div className={styles.section}>
+                      <h3>Skills</h3>
+                      <div
                         style={{
-                          background: '#f5f4f0',
-                          color: '#1f2937',
-                          padding: '0.35rem 0.75rem',
-                          borderRadius: '16px',
-                          fontSize: '0.85rem',
-                          fontWeight: 500,
+                          display: 'flex',
+                          flexWrap: 'wrap',
+                          gap: '0.5rem',
                         }}
                       >
-                        {skill}
-                      </span>
-                    ))}
-                  </div>
-                </div>
+                        {userProfile.skills.map((skill, idx) => (
+                          <span
+                            key={idx}
+                            style={{
+                              background: '#f5f4f0',
+                              color: '#1f2937',
+                              padding: '0.35rem 0.75rem',
+                              borderRadius: '16px',
+                              fontSize: '0.85rem',
+                              fontWeight: 500,
+                            }}
+                          >
+                            {skill}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
               )}
 
+              {/* User posts feed */}
               <div className={`${styles.section} ${styles.postsSection}`}>
                 <h3>Posts ({userPosts.length})</h3>
 
@@ -980,14 +1295,18 @@ export default function ViewProfile() {
                                   {postTimeLabel && (
                                     <span
                                       title={postTimeTitle}
-                                      style={{ color: '#6b7280', fontSize: '0.8rem' }}
+                                      style={{
+                                        color: '#6b7280',
+                                        fontSize: '0.8rem',
+                                      }}
                                     >
-                                      {`- ${postTimeLabel}`}
+                                      {`· ${postTimeLabel}`}
                                     </span>
                                   )}
                                 </div>
 
                                 <div
+                                  data-post-menu-root="true"
                                   style={{ position: 'relative' }}
                                   onClick={(e) => e.stopPropagation()}
                                 >
@@ -1029,7 +1348,8 @@ export default function ViewProfile() {
                                         background: '#ffffff',
                                         border: '1px solid #e9e7e2',
                                         borderRadius: '10px',
-                                        boxShadow: '0 8px 24px rgba(17, 24, 39, 0.12)',
+                                        boxShadow:
+                                          '0 8px 24px rgba(17, 24, 39, 0.12)',
                                         padding: '6px',
                                         zIndex: 20,
                                       }}
@@ -1038,7 +1358,9 @@ export default function ViewProfile() {
                                         type="button"
                                         onClick={async () => {
                                           const postUrl = `${window.location.origin}/dashboard?postId=${post._id}`;
-                                          await navigator.clipboard?.writeText(postUrl);
+                                          await navigator.clipboard?.writeText(
+                                            postUrl
+                                          );
                                           setOpenMenuPostId(null);
                                         }}
                                         style={{
@@ -1087,7 +1409,13 @@ export default function ViewProfile() {
                                 </div>
                               </div>
 
-                              <p style={{ color: '#6b7280', margin: 0, fontSize: '0.85rem' }}>
+                              <p
+                                style={{
+                                  color: '#6b7280',
+                                  margin: 0,
+                                  fontSize: '0.85rem',
+                                }}
+                              >
                                 @{user?.username}
                               </p>
                               <p style={{ paddingTop: '0.8rem', margin: 0 }}>
@@ -1100,10 +1428,7 @@ export default function ViewProfile() {
 
                           <div className={styles.optionsContainer}>
                             <div
-                              onClick={async () => {
-                                await dispatch(incrementLikes({ post_id: post._id }));
-                                dispatch(getAllposts());
-                              }}
+                              onClick={() => handleToggleLike(post._id)}
                               className={styles.singleoption__optioncontainer}
                             >
                               <svg
@@ -1189,7 +1514,13 @@ export default function ViewProfile() {
                     })
                   ) : (
                     <div className={styles.singleCard}>
-                      <p style={{ color: '#6b7280', fontSize: '0.9rem', margin: 0 }}>
+                      <p
+                        style={{
+                          color: '#6b7280',
+                          fontSize: '0.9rem',
+                          margin: 0,
+                        }}
+                      >
                         No posts created by this user yet.
                       </p>
                     </div>
@@ -1209,6 +1540,7 @@ export default function ViewProfile() {
             </div>
           )}
 
+          {/* Delete post confirmation modal */}
           {pendingDeletePostId && (
             <div
               className={styles.modalOverlay}
@@ -1228,8 +1560,8 @@ export default function ViewProfile() {
                     lineHeight: 1.5,
                   }}
                 >
-                  Are you sure you want to permanently remove this post? This action
-                  cannot be undone.
+                  Are you sure you want to permanently remove this post? This
+                  action cannot be undone.
                 </p>
                 <div className={styles.modalActions}>
                   <button
@@ -1262,6 +1594,7 @@ export default function ViewProfile() {
             </div>
           )}
 
+          {/* Full-screen photo lightbox with prev/next navigation */}
           {lightbox && (
             <div
               onClick={() => setLightbox(null)}
@@ -1278,6 +1611,7 @@ export default function ViewProfile() {
             >
               <button
                 type="button"
+                aria-label="Close photo viewer"
                 onClick={() => setLightbox(null)}
                 style={{
                   position: 'fixed',
@@ -1299,11 +1633,13 @@ export default function ViewProfile() {
               {lightbox.urls.length > 1 && (
                 <button
                   type="button"
+                  aria-label="Previous photo"
                   onClick={(e) => {
                     e.stopPropagation();
                     setLightbox((prev) => ({
                       ...prev,
-                      index: (prev.index - 1 + prev.urls.length) % prev.urls.length,
+                      index:
+                        (prev.index - 1 + prev.urls.length) % prev.urls.length,
                     }));
                   }}
                   style={{
@@ -1338,6 +1674,7 @@ export default function ViewProfile() {
               {lightbox.urls.length > 1 && (
                 <button
                   type="button"
+                  aria-label="Next photo"
                   onClick={(e) => {
                     e.stopPropagation();
                     setLightbox((prev) => ({
@@ -1376,7 +1713,8 @@ export default function ViewProfile() {
             </div>
           )}
 
-          {postsState.postId !== '' && (
+          {/* Comments drawer/modal */}
+          {Boolean(postsState.postId) && (
             <div
               onClick={() => dispatch(resetpostId())}
               className={styles.commentsContainer}
@@ -1420,10 +1758,9 @@ export default function ViewProfile() {
                   {commentsList.length > 0 ? (
                     commentsList.map((comm, idx) => {
                       const rawPic =
-                        comm.userId?.profilepicture || comm.userId?.profilePicture;
-                      const commAvatar = rawPic
-                        ? buildAssetUrl(rawPic)
-                        : DEFAULT_AVATAR;
+                        comm.userId?.profilepicture ||
+                        comm.userId?.profilePicture;
+                      const commAvatar = buildAssetUrl(rawPic, DEFAULT_AVATAR);
                       const commentTimeLabel = formatPostTime(comm.createdAt);
                       const commentTimeTitle = comm.createdAt
                         ? new Date(comm.createdAt).toLocaleString('en-IN')
@@ -1456,9 +1793,12 @@ export default function ViewProfile() {
                               {commentTimeLabel && (
                                 <span
                                   title={commentTimeTitle}
-                                  style={{ color: '#6b7280', fontSize: '0.75rem' }}
+                                  style={{
+                                    color: '#6b7280',
+                                    fontSize: '0.75rem',
+                                  }}
                                 >
-                                  {`- ${commentTimeLabel}`}
+                                  {`· ${commentTimeLabel}`}
                                 </span>
                               )}
                             </div>

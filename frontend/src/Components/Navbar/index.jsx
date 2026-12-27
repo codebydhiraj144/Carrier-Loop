@@ -10,6 +10,7 @@ export default function NavBarComponent() {
   const authState = useSelector((state) => state.auth);
   const [hasToken, setHasToken] = useState(false);
 
+  // Sync token presence after hydration/route changes to avoid SSR/client mismatch
   useEffect(() => {
     if (typeof window === "undefined") return;
     setHasToken(Boolean(localStorage.getItem("token")));
@@ -19,6 +20,7 @@ export default function NavBarComponent() {
     authState?.profileFetched || authState?.loggedIn || hasToken
   );
 
+  // Clear client session state and Redux auth slice before redirecting
   const handleLogout = () => {
     if (typeof window !== "undefined") {
       localStorage.removeItem("token");
@@ -30,6 +32,7 @@ export default function NavBarComponent() {
     router.replace("/login");
   };
 
+  // Route authenticated users to their role-specific home workspace
   const handleLogoClick = () => {
     if (isAuthenticated) {
       const role =

@@ -9,6 +9,7 @@ import styles from "./message.module.css";
 const API_BASE = String(BASE_URL || "http://localhost:9090").replace(/\/+$/, "");
 const LAST_CHAT_KEY = "careerloop_active_chat_userId";
 
+// Turn a timestamp into a short clock string like "6:24 PM"
 const formatMessageTime = (dateValue) => {
   if (!dateValue) return "";
   const date = new Date(dateValue);
@@ -21,6 +22,7 @@ const formatMessageTime = (dateValue) => {
   });
 };
 
+// Build a full image URL for profile pictures (or return "" so we show initials)
 const getAvatarSrc = (profilepicture) => {
   if (!profilepicture || profilepicture === "default.jpg") return "";
   const raw = String(profilepicture).trim();
@@ -31,6 +33,7 @@ const getAvatarSrc = (profilepicture) => {
     : `${API_BASE}/uploads/${encodeURI(clean)}`;
 };
 
+// Standardize user objects so different API shapes all have _id, name, username, and avatar
 const normalizeUserEntity = (raw) => {
   if (!raw || typeof raw !== "object") return null;
   const id = String(raw._id || raw.id || "").trim();
@@ -44,11 +47,13 @@ const normalizeUserEntity = (raw) => {
   };
 };
 
+// True if a connection request has been accepted
 const isAcceptedConnection = (req) =>
   req?.status_accepted === true ||
   req?.accepted === true ||
   String(req?.status || "").toLowerCase() === "accepted";
 
+// Fallback chat list: build conversations from accepted sent/incoming connection requests
 const buildConversationsFromRequests = (sentRes, incomingRes, currentUserId) => {
   const sent = sentRes?.data?.connections || sentRes?.data || [];
   const incoming = incomingRes?.data?.connections || incomingRes?.data || [];
@@ -86,6 +91,7 @@ const buildConversationsFromRequests = (sentRes, incomingRes, currentUserId) => 
   return Array.from(map.values());
 };
 
+// Show a circular photo if available, otherwise a colored initial badge
 const renderAvatar = (person, size = 34) => {
   const src = getAvatarSrc(person?.profilepicture);
   const initial = (person?.name || person?.username || "?")
@@ -137,17 +143,24 @@ export default function MessagesPage() {
   const router = useRouter();
   const { userId: queryUserId } = router.query;
 
+  // Logged-in user & chat list state
   const [currentUserId, setCurrentUserId] = useState("");
   const [conversations, setConversations] = useState([]);
+
+  // Active thread & live socket state
   const [activeUser, setActiveUser] = useState(null);
   const [messages, setMessages] = useState([]);
   const [onlineUserIds, setOnlineUserIds] = useState([]);
   const [text, setText] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
+  const [deletingIds, setDeletingIds] = useState({});
+
+  // Refs let Socket.IO callbacks read the latest values without reconnecting
   const socketRef = useRef(null);
   const bottomRef = useRef(null);
   const activeUserRef = useRef(null);
   const currentUserIdRef = useRef("");
+  const loadConversationsRef = useRef(null);
 
   useEffect(() => {
     activeUserRef.current = activeUser;
@@ -157,6 +170,7 @@ export default function MessagesPage() {
     currentUserIdRef.current = currentUserId;
   }, [currentUserId]);
 
+  // Find the logged-in user's ID from localStorage first, then confirm via API
   const resolveCurrentUser = useCallback(async () => {
     let resolvedId = "";
 
@@ -190,6 +204,7 @@ export default function MessagesPage() {
     return resolvedId;
   }, []);
 
+  // Load connected conversations; fall back to connection requests if the chat list endpoint isn't there
   const loadConversations = useCallback(async () => {
     try {
       const res = await clientServer.get("/messages/connections");
@@ -197,7 +212,16 @@ export default function MessagesPage() {
         ? res.data.conversations
         : [];
       if (list.length > 0) {
-        setConversations(list);
+        const currentActiveId = activeUserRef.current?._id;
+        setConversations(
+          currentActiveId
+            ? list.map((item) =>
+                String(item.user?._id) === String(currentActiveId)
+                  ? { ...item, unreadCount: 0 }
+                  : item
+              )
+            : list
+        );
         return;
       }
     } catch (err) {
@@ -232,6 +256,11 @@ export default function MessagesPage() {
     }
   }, [router, resolveCurrentUser]);
 
+  useEffect(() => {
+    loadConversationsRef.current = loadConversations;
+  }, [loadConversations]);
+
+  // Fetch past messages with targetUser and clear their unread badge
   const loadHistory = useCallback(
     async (targetUser) => {
       if (!targetUser?._id) return;
@@ -252,7 +281,6 @@ export default function MessagesPage() {
           router.replace("/login");
           return;
         }
-        // Route missing or no existing conversation doc yet: allow live socket chat
         if (err.response?.status === 404) {
           setMessages([]);
           return;
@@ -264,6 +292,7 @@ export default function MessagesPage() {
     [router]
   );
 
+  // Connect to Socket.IO once for online status, incoming messages, deletes, and read receipts
   useEffect(() => {
     let active = true;
 
@@ -271,7 +300,7 @@ export default function MessagesPage() {
       const uid = await resolveCurrentUser();
       if (!active) return;
 
-      await loadConversations();
+      await loadConversationsRef.current?.();
       if (!active) return;
 
       const token =
@@ -316,7 +345,7 @@ export default function MessagesPage() {
           });
         }
 
-        loadConversations();
+        loadConversationsRef.current?.();
       });
 
       socket.on("message_deleted", ({ messageId }) => {
@@ -324,14 +353,16 @@ export default function MessagesPage() {
         setMessages((prev) =>
           prev.filter((m) => String(m._id) !== String(messageId))
         );
-        loadConversations();
+        loadConversationsRef.current?.();
       });
 
       socket.on("messages_seen", ({ byUserId }) => {
         if (!byUserId) return;
         setMessages((prev) =>
           prev.map((m) =>
-            String(m.receiverId) === String(byUserId) ? { ...m, seen: true } : m
+            String(m.receiverId) === String(byUserId) && !m.seen
+              ? { ...m, seen: true }
+              : m
           )
         );
       });
@@ -348,8 +379,9 @@ export default function MessagesPage() {
       socketRef.current?.disconnect();
       socketRef.current = null;
     };
-  }, [resolveCurrentUser, loadConversations]);
+  }, [resolveCurrentUser]);
 
+  // Auto-open the chat from ?userId= in the URL, or restore the last opened chat
   useEffect(() => {
     if (!conversations.length) return;
 
@@ -368,10 +400,12 @@ export default function MessagesPage() {
     }
   }, [queryUserId, conversations, loadHistory]);
 
+  // Scroll to the newest message automatically
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
+  // Switch active conversation, remember it, and update the URL query without reloading
   const handleSelectUser = (user) => {
     setActiveUser(user);
     loadHistory(user);
@@ -392,6 +426,7 @@ export default function MessagesPage() {
     }
   };
 
+  // Send a chat message over Socket.IO
   const handleSend = (e) => {
     e.preventDefault();
     if (!activeUser?._id || !text.trim()) return;
@@ -407,27 +442,34 @@ export default function MessagesPage() {
     setText("");
   };
 
+  // Delete one of your own messages on the server and notify the socket room
   const handleDeleteMessage = async (messageId) => {
-    if (!messageId) return;
+    const idStr = String(messageId || "");
+    if (!idStr || deletingIds[idStr]) return;
 
+    setDeletingIds((prev) => ({ ...prev, [idStr]: true }));
     try {
-      await clientServer.delete(`/messages/${messageId}`);
-      setMessages((prev) =>
-        prev.filter((m) => String(m._id) !== String(messageId))
-      );
+      await clientServer.delete(`/messages/${idStr}`);
+      setMessages((prev) => prev.filter((m) => String(m._id) !== idStr));
       const token =
         typeof window !== "undefined" ? localStorage.getItem("token") : null;
       socketRef.current?.emit("delete_message", {
         ...(token ? { token } : {}),
-        messageId,
+        messageId: idStr,
       });
-      loadConversations();
+      loadConversationsRef.current?.();
     } catch (err) {
       if (err.response?.status === 401) {
         router.replace("/login");
         return;
       }
       setErrorMsg(err.response?.data?.message || "Could not delete message");
+    } finally {
+      setDeletingIds((prev) => {
+        const next = { ...prev };
+        delete next[idStr];
+        return next;
+      });
     }
   };
 
@@ -443,6 +485,7 @@ export default function MessagesPage() {
   return (
     <UserLayout>
       <div className={styles.container}>
+        {/* Left column: connected people & latest message previews */}
         <div className={styles.sidebar}>
           <h2 className={styles.sidebarTitle}>Connections</h2>
           {conversations.length === 0 ? (
@@ -528,6 +571,7 @@ export default function MessagesPage() {
           )}
         </div>
 
+        {/* Right column: active conversation */}
         <div className={styles.chatPane}>
           {!activeUser ? (
             <div className={styles.placeholderState}>
@@ -585,6 +629,7 @@ export default function MessagesPage() {
                   const isMine =
                     Boolean(activeUid) && senderId === String(activeUid);
                   const msgTime = formatMessageTime(m.createdAt || m.timestamp);
+                  const isDeleting = Boolean(deletingIds[String(m._id)]);
 
                   return (
                     <div
@@ -612,18 +657,20 @@ export default function MessagesPage() {
                         {isMine && m._id && (
                           <button
                             type="button"
+                            disabled={isDeleting}
                             onClick={() => handleDeleteMessage(m._id)}
                             style={{
                               background: "transparent",
                               border: "none",
                               color: "inherit",
                               textDecoration: "underline",
-                              cursor: "pointer",
+                              cursor: isDeleting ? "not-allowed" : "pointer",
                               fontSize: "0.68rem",
                               padding: 0,
+                              opacity: isDeleting ? 0.6 : 1,
                             }}
                           >
-                            Delete
+                            {isDeleting ? "Deleting..." : "Delete"}
                           </button>
                         )}
                       </div>

@@ -6,40 +6,48 @@ import User from "../models/user.model.js";
 import ConnectionRequest from "../models/connections.model.js";
 import { areUsersConnected } from "../utils/areUsersConnected.js";
 
+// Extract the authentication token from cookie, Authorization header, or body.
 const extractToken = (req) =>
-  req.query?.token ||
-  req.body?.token ||
+  req.cookies?.token ||
   req.headers?.authorization?.replace(/^Bearer\s+/i, "").trim() ||
+  req.body?.token ||
   "";
 
-// Resolves the authenticated user via JWT first, then falls back to legacy DB token
+// Authenticate using JWT and enforce tokenVersion + account active status.
 const findAuthenticatedUser = async (req) => {
   const token = extractToken(req);
   if (!token) {
     return { error: { status: 401, message: "Authentication token is required" } };
   }
 
-  // 1. Try JWT verification (matches Authorization: Bearer <jwt>)
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
     const userId = decoded?.id || decoded?._id || decoded?.userId;
-    if (userId && mongoose.isValidObjectId(userId)) {
-      const user = await User.findById(userId).select("_id");
-      if (user) return { user };
+
+    if (!userId || !mongoose.isValidObjectId(userId)) {
+      return { error: { status: 401, message: "Invalid authentication token" } };
     }
+
+    const user = await User.findById(userId).select(
+      "_id name tokenVersion active isVerified role"
+    );
+
+    if (!user || user.active === false) {
+      return { error: { status: 401, message: "Invalid user session" } };
+    }
+
+    const tokenVersion = decoded?.tokenVersion ?? 0;
+    if ((user.tokenVersion ?? 0) !== tokenVersion) {
+      return { error: { status: 401, message: "Session expired. Please log in again." } };
+    }
+
+    return { user };
   } catch (_) {
-    // Not a valid/current JWT; fall through to DB token lookup if used
+    return { error: { status: 401, message: "Invalid or expired token" } };
   }
-
-  // 2. Fallback for opaque/stored User.token sessions
-  const dbUser = await User.findOne({ token }).select("_id");
-  if (!dbUser) {
-    return { error: { status: 401, message: "Invalid user session" } };
-  }
-
-  return { user: dbUser };
 };
 
+// Fetch connected users along with their latest messages and unread counts.
 export const getConnectedUsers = async (req, res) => {
   try {
     const { user: currentUser, error } = await findAuthenticatedUser(req);
@@ -47,7 +55,7 @@ export const getConnectedUsers = async (req, res) => {
       return res.status(error.status).json({ message: error.message });
     }
 
-    // Backfill any already-accepted ConnectionRequest records into Profile.connections
+    // Sync previously accepted connection requests with both users' profiles.
     const acceptedRequests = await ConnectionRequest.find({
       status_accepted: true,
       $or: [{ userId: currentUser._id }, { connectionId: currentUser._id }],
@@ -84,6 +92,7 @@ export const getConnectedUsers = async (req, res) => {
 
     const connections = profile?.connections || [];
 
+    // Build conversation previews and unread-message counts for the chat list.
     const enriched = await Promise.all(
       connections.map(async (otherUser) => {
         const lastMessage = await Message.findOne({
@@ -115,6 +124,7 @@ export const getConnectedUsers = async (req, res) => {
   }
 };
 
+// Return chat history only when both users have an accepted connection.
 export const getChatHistory = async (req, res) => {
   try {
     const { otherUserId } = req.params;
@@ -127,6 +137,7 @@ export const getChatHistory = async (req, res) => {
       return res.status(error.status).json({ message: error.message });
     }
 
+    // Prevent users from accessing conversations outside their connections.
     const connected = await areUsersConnected(currentUser._id, otherUserId);
     if (!connected) {
       return res.status(403).json({
@@ -141,6 +152,7 @@ export const getChatHistory = async (req, res) => {
       ],
     }).sort({ createdAt: 1 });
 
+    // Mark incoming unread messages as seen when the conversation is opened.
     await Message.updateMany(
       { senderId: otherUserId, receiverId: currentUser._id, seen: false },
       { $set: { seen: true, seenAt: new Date() } }
@@ -152,6 +164,7 @@ export const getChatHistory = async (req, res) => {
   }
 };
 
+// Allow users to delete only messages they originally sent.
 export const deleteMessage = async (req, res) => {
   try {
     const { messageId } = req.params;

@@ -6,11 +6,23 @@ import UserLayout from "@/layout/UserLayout";
 import { reset } from "@/config/redux/reducer/AuthReducer";
 import styles from "./recruiterDashboard.module.css";
 
-const API_BASE = "http://localhost:9090";
+const API_BASE = String(
+  process.env.NEXT_PUBLIC_API_URL || "http://localhost:9090"
+).replace(/\/+$/, "");
 
 const getAuthConfig = (authToken) => ({
   headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
 });
+
+const resolveResumeHref = (resumeUrl, username) => {
+  if (resumeUrl) {
+    const raw = String(resumeUrl).trim();
+    if (/^https?:\/\//i.test(raw)) return raw;
+    const clean = raw.replace(/\\/g, "/").replace(/^\/+/, "");
+    return `${API_BASE}/${encodeURI(clean)}`;
+  }
+  return username ? `/resume-preview/${encodeURIComponent(username)}` : "";
+};
 
 const getStatusBadgeStyle = (status) => {
   if (status === "Shortlisted") {
@@ -45,6 +57,7 @@ export default function RecruiterDashboard() {
   const [updatingAppId, setUpdatingAppId] = useState(null);
   const [updatingStatusAppId, setUpdatingStatusAppId] = useState(null);
   const [analyzingAppId, setAnalyzingAppId] = useState(null);
+  const [deletingJobId, setDeletingJobId] = useState(null);
 
   const [loadingJobs, setLoadingJobs] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -136,6 +149,11 @@ export default function RecruiterDashboard() {
 
   const handleLogout = () => {
     dispatch(reset());
+    try {
+      localStorage.removeItem("token");
+      localStorage.removeItem("role");
+      localStorage.removeItem("user");
+    } catch (_) {}
     if (!redirectingRef.current) {
       redirectingRef.current = true;
       router.replace("/login");
@@ -150,6 +168,7 @@ export default function RecruiterDashboard() {
 
   const handleCreateJob = async (e) => {
     e.preventDefault();
+    if (submitting) return;
     if (
       !formData.title.trim() ||
       !formData.company.trim() ||
@@ -192,9 +211,14 @@ export default function RecruiterDashboard() {
         handleUnauthorized();
         return;
       }
+      const code = err?.response?.data?.code;
       setFeedback({
         type: "error",
-        text: err.response?.data?.message || "Could not post job.",
+        text:
+          code === "EMAIL_NOT_VERIFIED"
+            ? err.response?.data?.message ||
+              "Please verify your email address before publishing jobs."
+            : err.response?.data?.message || "Could not post job.",
       });
     } finally {
       setSubmitting(false);
@@ -202,15 +226,20 @@ export default function RecruiterDashboard() {
   };
 
   const handleDeleteJob = async (jobId) => {
+    const idStr = String(jobId || "");
+    if (!idStr || deletingJobId === idStr) return;
+
+    setDeletingJobId(idStr);
     try {
-      await axios.delete(`${API_BASE}/jobs/${jobId}`, getAuthConfig(token));
-      setJobs((prev) => prev.filter((job) => job._id !== jobId));
+      await axios.delete(`${API_BASE}/jobs/${idStr}`, getAuthConfig(token));
+      setJobs((prev) => prev.filter((job) => String(job._id) !== idStr));
       setApplicantsByJob((prev) => {
         const next = { ...prev };
+        delete next[idStr];
         delete next[jobId];
         return next;
       });
-      if (expandedJobId === jobId) {
+      if (String(expandedJobId) === idStr) {
         setExpandedJobId(null);
       }
     } catch (err) {
@@ -222,6 +251,8 @@ export default function RecruiterDashboard() {
         type: "error",
         text: err.response?.data?.message || "Failed to delete job.",
       });
+    } finally {
+      setDeletingJobId(null);
     }
   };
 
@@ -484,6 +515,7 @@ export default function RecruiterDashboard() {
           ) : (
             <div className={styles.jobList}>
               {jobs.map((job) => {
+                const jobKey = String(job._id);
                 const initials = (job.company || "CL")
                   .slice(0, 2)
                   .toUpperCase();
@@ -495,8 +527,9 @@ export default function RecruiterDashboard() {
                     ? `₹${numericPay.toLocaleString("en-IN")}`
                     : job.stipendOrSalary;
 
-                const rawApplicants = applicantsByJob[job._id] || [];
-                const sortByScore = Boolean(sortByScoreByJob[job._id]);
+                const rawApplicants =
+                  applicantsByJob[jobKey] || applicantsByJob[job._id] || [];
+                const sortByScore = Boolean(sortByScoreByJob[jobKey]);
                 const jobApplicants = sortByScore
                   ? [...rawApplicants].sort(
                       (a, b) =>
@@ -507,15 +540,16 @@ export default function RecruiterDashboard() {
                 const jobUnreadCount = rawApplicants.filter(
                   (a) => !a.isRead
                 ).length;
-                const isExpanded = expandedJobId === job._id;
+                const isExpanded = String(expandedJobId) === jobKey;
+                const isDeletingJob = deletingJobId === jobKey;
 
                 const descText = String(job.description || "").trim();
-                const isDescExpanded = Boolean(expandedDescByJob[job._id]);
+                const isDescExpanded = Boolean(expandedDescByJob[jobKey]);
                 const isDescLong =
                   descText.length > 190 || descText.split(/\r?\n/).length > 3;
 
                 return (
-                  <div key={job._id} className={styles.jobCard}>
+                  <div key={jobKey} className={styles.jobCard}>
                     <div className={styles.jobCardLeft}>
                       <div className={styles.companyBadge}>{initials}</div>
 
@@ -577,7 +611,7 @@ export default function RecruiterDashboard() {
                                 onClick={() =>
                                   setExpandedDescByJob((prev) => ({
                                     ...prev,
-                                    [job._id]: !prev[job._id],
+                                    [jobKey]: !prev[jobKey],
                                   }))
                                 }
                                 className={styles.seeMoreBtn}
@@ -623,7 +657,7 @@ export default function RecruiterDashboard() {
                                   onClick={() =>
                                     setSortByScoreByJob((prev) => ({
                                       ...prev,
-                                      [job._id]: !prev[job._id],
+                                      [jobKey]: !prev[jobKey],
                                     }))
                                   }
                                   style={{
@@ -673,13 +707,10 @@ export default function RecruiterDashboard() {
                                     updatingAppId === app._id ||
                                     updatingStatusAppId === app._id;
                                   const isAnalyzing = analyzingAppId === app._id;
-                                  const resumeHref = app.resumeUrl
-                                    ? app.resumeUrl.startsWith("/uploads")
-                                      ? `${API_BASE}${app.resumeUrl}`
-                                      : app.resumeUrl
-                                    : applicant.username
-                                    ? `/resume-preview/${applicant.username}`
-                                    : "";
+                                  const resumeHref = resolveResumeHref(
+                                    app.resumeUrl,
+                                    applicant.username
+                                  );
                                   const analysis = app.analysis;
                                   const hasScore =
                                     analysis?.matchScore !== null &&
@@ -1069,7 +1100,7 @@ export default function RecruiterDashboard() {
                         type="button"
                         onClick={() =>
                           setExpandedJobId((prev) =>
-                            prev === job._id ? null : job._id
+                            String(prev) === jobKey ? null : job._id
                           )
                         }
                         className={styles.logoutBtn}
@@ -1083,10 +1114,11 @@ export default function RecruiterDashboard() {
                       </button>
                       <button
                         type="button"
+                        disabled={isDeletingJob}
                         onClick={() => handleDeleteJob(job._id)}
                         className={styles.logoutBtn}
                       >
-                        Delete
+                        {isDeletingJob ? "Deleting..." : "Delete"}
                       </button>
                     </div>
                   </div>

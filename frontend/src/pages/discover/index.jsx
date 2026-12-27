@@ -7,13 +7,17 @@ import UserLayout from '@/layout/UserLayout'
 import DashboardLayout from '@/layout/DashboardLayout'
 import styles from './index.module.css'
 
+// Fallback SVG avatar so broken or missing profile photos still look clean
 const DEFAULT_AVATAR =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='32' fill='%23e2e8f0'/%3E%3Ccircle cx='32' cy='24' r='11' fill='%2394a3b8'/%3E%3Cpath d='M12 55c3.5-10 11.5-15 20-15s16.5 5 20 15' fill='%2394a3b8'/%3E%3C/svg%3E"
 
+// Turns a filename or relative path into a full image URL
 function resolveAvatarUrl(value) {
   if (!value) return DEFAULT_AVATAR
   const raw = String(value).trim()
-  if (!raw) return DEFAULT_AVATAR
+  if (!raw || raw === 'default.jpg' || raw === 'uploads/default.jpg') {
+    return DEFAULT_AVATAR
+  }
   if (/^https?:\/\//i.test(raw)) return raw
 
   const base = String(BASE_URL || 'http://localhost:9090').replace(/\/+$/, '')
@@ -25,6 +29,7 @@ function resolveAvatarUrl(value) {
   return `${base}/uploads/${encodeURI(clean)}`
 }
 
+// Show only 4 cards at first so the page stays compact
 const PREVIEW_LIMIT = 4
 
 export default function Discoverpage() {
@@ -35,24 +40,33 @@ export default function Discoverpage() {
   const [searchTerm, setSearchTerm] = useState('')
   const [showAllDiscover, setShowAllDiscover] = useState(false)
   const [showAllSuggestions, setShowAllSuggestions] = useState(false)
-  const [connectionMap, setConnectionMap] = useState({})
-  const [sendingIds, setSendingIds] = useState({})
+  const [connectionMap, setConnectionMap] = useState({}) // Tracks status per userId
+  const [sendingIds, setSendingIds] = useState({}) // Prevents double-clicking Connect
+  const [feedbackError, setFeedbackError] = useState('')
 
+  // Load all users once when the page opens
   useEffect(() => {
     if (!authState.all_profiles_fetched) {
       dispatch(getAllUsers())
     }
   }, [authState.all_profiles_fetched, dispatch])
 
-  const currentLoggedInId = String(
-    authState.user?.userId?._id ||
+  // Get the logged-in user's ID across user/profile shapes so we can hide them from lists
+  const currentLoggedInId = useMemo(() => {
+    const candidate =
+      authState.user?.userId?._id ||
       authState.user?._id ||
       authState.user?.userId ||
+      authState.profile?.userId?._id ||
+      authState.profile?.userId ||
       ''
-  ).trim()
+    return String(candidate).trim()
+  }, [authState.user, authState.profile])
 
+  // Fetch sent and incoming requests to label buttons (Pending, Connected, Accept Request)
   useEffect(() => {
-    const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null
+    const token =
+      typeof window !== 'undefined' ? localStorage.getItem('token') : null
     if (!token || !currentLoggedInId) return
 
     let active = true
@@ -96,17 +110,23 @@ export default function Discoverpage() {
     return () => {
       active = false
     }
-  }, [currentLoggedInId])
+  }, [currentLoggedInId, router.asPath])
 
+  // Open a member's public profile without triggering parent card clicks
   const handleProfileClick = (e, userInfo) => {
     if (e?.stopPropagation) {
       e.stopPropagation()
     }
-    if (userInfo?.username) {
-      router.push(`/view_profile/${userInfo.username.trim()}`)
+    const username = userInfo?.username?.trim()
+    const userId = userInfo?._id || userInfo?.id
+    if (username) {
+      router.push(`/view_profile/${username}`)
+    } else if (userId) {
+      router.push(`/view_profile/${userId}`)
     }
   }
 
+  // Send a connection request, or jump to Connections if they already invited you
   const handleConnect = async (e, targetId) => {
     if (e?.stopPropagation) {
       e.stopPropagation()
@@ -123,6 +143,7 @@ export default function Discoverpage() {
       return
     }
 
+    setFeedbackError('')
     try {
       setSendingIds((prev) => ({ ...prev, [cleanTargetId]: true }))
       await clientServer.post('/user/send_connection_request', {
@@ -135,13 +156,14 @@ export default function Discoverpage() {
       if (msg === 'Request already sent' || err.response?.status === 400) {
         setConnectionMap((prev) => ({ ...prev, [cleanTargetId]: 'Pending' }))
       } else {
-        alert(msg || 'Unable to send connection request')
+        setFeedbackError(msg || 'Unable to send connection request')
       }
     } finally {
       setSendingIds((prev) => ({ ...prev, [cleanTargetId]: false }))
     }
   }
 
+  // Everyone except the currently logged-in user
   const allOtherUsers = useMemo(() => {
     return (authState.all_users || []).filter((item) => {
       const userInfo = item.userId || item
@@ -150,6 +172,7 @@ export default function Discoverpage() {
     })
   }, [authState.all_users, currentLoggedInId])
 
+  // Filter users by name, username, headline/bio, or skills
   const filteredUsers = useMemo(() => {
     const query = searchTerm.toLowerCase().trim()
     if (!query) return allOtherUsers
@@ -191,6 +214,7 @@ export default function Discoverpage() {
       ? filteredUsers
       : filteredUsers.slice(0, PREVIEW_LIMIT)
 
+  // Hide already-connected users and put incoming requests at the top
   const peopleYouMayKnow = useMemo(() => {
     const rank = (status) => {
       if (status === 'Accept Request') return 0
@@ -219,7 +243,41 @@ export default function Discoverpage() {
     <UserLayout>
       <DashboardLayout>
         <div className={styles.discoverContainer}>
-          {/* 1. Discover People Search + List (Top) */}
+          {feedbackError && (
+            <div
+              role="alert"
+              style={{
+                background: '#fef2f2',
+                border: '1px solid #fecaca',
+                color: '#b91c1c',
+                borderRadius: '10px',
+                padding: '10px 14px',
+                marginBottom: '12px',
+                fontSize: '0.88rem',
+                fontWeight: 600,
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+              }}
+            >
+              <span>{feedbackError}</span>
+              <button
+                type="button"
+                onClick={() => setFeedbackError('')}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: '#b91c1c',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                ✕
+              </button>
+            </div>
+          )}
+
+          {/* Searchable directory of members */}
           <section className={styles.sectionBlock}>
             <div className={styles.sectionHeader}>
               <h1 className={styles.pageTitle}>Discover People</h1>
@@ -301,7 +359,7 @@ export default function Discoverpage() {
             </div>
           </section>
 
-          {/* 2. People You May Know (Below) */}
+          {/* Suggested connections with live request state */}
           {peopleYouMayKnow.length > 0 && (
             <section>
               <div className={styles.sectionHeader}>

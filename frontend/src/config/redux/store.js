@@ -9,6 +9,7 @@ export const store = configureStore({
     post: postReducer,
     job: jobReducer,
   },
+  devTools: process.env.NODE_ENV !== "production",
 });
 
 export default store;

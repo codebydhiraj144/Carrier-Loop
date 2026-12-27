@@ -1,20 +1,33 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/router';
 import { clientServer } from '@/config';
 
+const SAFE_PROTOCOL_RE = /^https?:\/\//i;
+const UNSAFE_SCHEME_RE = /^(javascript|data|vbscript|file):/i;
+
+// Ensure external URLs use http(s) and never allow javascript:/data: links
 const normalizeUrl = (val = '') => {
   const trimmed = String(val || '').trim();
-  if (!trimmed) return '';
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  return `https://${trimmed}`;
+  if (!trimmed || UNSAFE_SCHEME_RE.test(trimmed)) return '';
+  const candidate = SAFE_PROTOCOL_RE.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+      ? parsed.toString()
+      : '';
+  } catch (_) {
+    return '';
+  }
 };
 
+// Strip protocol, www., and trailing slashes for compact resume link labels
 const formatDisplayUrl = (url = '') =>
   String(url || '')
     .trim()
     .replace(/^https?:\/\/(www\.)?/i, '')
     .replace(/\/+$/, '');
 
+// Canonical display names for common tech skills
 const SKILL_LABEL_MAP = {
   javascript: 'JavaScript',
   js: 'JavaScript',
@@ -74,6 +87,7 @@ const formatSkillName = (skill = '') => {
   return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
 };
 
+// Temporarily mask dots in framework names (e.g. Node.js) so sentence splitting doesn't break them
 const protectTechNames = (text = '') =>
   String(text || '').replace(
     /\b(Node|Express|React|Next|Vue|Angular|Socket)\.js\b|\bSocket\.io\b/gi,
@@ -83,6 +97,7 @@ const protectTechNames = (text = '') =>
 const restoreTechNames = (text = '') =>
   String(text || '').replace(/__DOT__/g, '.');
 
+// Trim long strings at a word boundary without cutting mid-word
 const sliceAtWordBoundary = (text = '', maxLen = 280) => {
   const cleaned = String(text || '').trim();
   if (cleaned.length <= maxLen) return cleaned;
@@ -92,6 +107,7 @@ const sliceAtWordBoundary = (text = '', maxLen = 280) => {
   return `${safeSlice.replace(/[,;:\-\s]+$/, '')}...`;
 };
 
+// Keep resume summaries concise (up to 2 sentences, 280 chars max)
 const formatShortSummary = (raw = '') => {
   const normalized = restoreTechNames(
     protectTechNames(String(raw || '')).replace(/\s+/g, ' ').trim()
@@ -104,6 +120,7 @@ const formatShortSummary = (raw = '') => {
   return sliceAtWordBoundary(firstTwo, 280);
 };
 
+// Filter out empty or single-token noise lines from bullet lists
 const isJunkLine = (line = '') => {
   const trimmed = String(line || '').trim();
   if (!trimmed) return true;
@@ -116,93 +133,149 @@ const isJunkLine = (line = '') => {
 export default function ResumePreview() {
   const router = useRouter();
   const { username } = router.query;
+
+  // Profile & resume payload fetched by username
   const [profileData, setProfileData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState('');
 
   useEffect(() => {
     if (!router.isReady || !username) return;
 
+    let cancelled = false;
+    setLoading(true);
+    setErrorMsg('');
+
     const fetchProfile = async () => {
       try {
-        const res = await clientServer.get('/user/get_user_profile_and_user_based_username', {
-          params: { username },
-        });
-        setProfileData(res.data.profile || res.data);
+        const res = await clientServer.get(
+          '/user/get_user_profile_and_user_based_username',
+          { params: { username } }
+        );
+        if (cancelled) return;
+        setProfileData(res.data?.profile || res.data || null);
       } catch (err) {
+        if (cancelled) return;
         console.error('Failed to load resume data', err);
+        setErrorMsg(
+          err?.response?.status === 404
+            ? 'Profile not found.'
+            : 'Unable to load resume preview right now.'
+        );
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     };
 
     fetchProfile();
+    return () => {
+      cancelled = true;
+    };
   }, [router.isReady, username]);
 
+  const normalizedSkills = useMemo(() => {
+    const rawList = Array.isArray(profileData?.skills) ? profileData.skills : [];
+    const seen = new Set();
+    const unique = [];
+    for (const item of rawList) {
+      const cleaned = String(item || '').trim();
+      if (!cleaned) continue;
+      const key = cleaned.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      unique.push(cleaned);
+    }
+    return unique;
+  }, [profileData]);
+
   if (loading) {
-    return <div style={{ textAlign: 'center', marginTop: '50px' }}>Loading resume preview...</div>;
+    return (
+      <div style={{ textAlign: 'center', marginTop: '50px' }}>
+        Loading resume preview...
+      </div>
+    );
   }
-  if (!profileData) {
-    return <div style={{ textAlign: 'center', marginTop: '50px' }}>Profile not found</div>;
+  if (!profileData || errorMsg) {
+    return (
+      <div style={{ textAlign: 'center', marginTop: '50px' }}>
+        <p>{errorMsg || 'Profile not found'}</p>
+        <button
+          type="button"
+          onClick={() => router.back()}
+          style={{
+            background: '#fff',
+            border: '1px solid #cbd5e1',
+            padding: '8px 16px',
+            borderRadius: '6px',
+            cursor: 'pointer',
+            fontWeight: 500,
+          }}
+        >
+          ← Back
+        </button>
+      </div>
+    );
   }
 
+  // Normalize resume sections from the profile response
   const user = profileData.userId || {};
   const education = Array.isArray(profileData.education) ? profileData.education : [];
   const experience = Array.isArray(profileData.pastWork) ? profileData.pastWork : [];
   const projects = Array.isArray(profileData.projects) ? profileData.projects : [];
-  const certifications = Array.isArray(profileData.certifications) ? profileData.certifications : [];
-  const skills = Array.isArray(profileData.skills) ? profileData.skills : [];
+  const certifications = Array.isArray(profileData.certifications)
+    ? profileData.certifications
+    : [];
 
   const summaryText = formatShortSummary(profileData.bio || user.bio || '');
 
+  // Build normalized links & display labels for GitHub and LinkedIn
   const rawGithub = profileData.github || profileData.githubUrl || user.github || '';
   const githubHref = rawGithub
     ? normalizeUrl(rawGithub.includes('/') ? rawGithub : `github.com/${rawGithub}`)
     : '';
   const githubLabel = githubHref ? formatDisplayUrl(githubHref) : '';
 
-  const rawLinkedin = profileData.linkedin || profileData.linkedinUrl || user.linkedin || '';
+  const rawLinkedin =
+    profileData.linkedin || profileData.linkedinUrl || user.linkedin || '';
   const linkedinHref = rawLinkedin
-    ? normalizeUrl(rawLinkedin.includes('/') ? rawLinkedin : `linkedin.com/in/${rawLinkedin}`)
+    ? normalizeUrl(
+        rawLinkedin.includes('/') ? rawLinkedin : `linkedin.com/in/${rawLinkedin}`
+      )
     : '';
   const linkedinLabel = linkedinHref ? formatDisplayUrl(linkedinHref) : '';
 
-  const langSkills = skills.filter((s) =>
-    /^(javascript|js|typescript|ts|python|c\+\+|c#|java|c)$/i.test(String(s || '').trim())
+  // Bucket skills into resume categories (evaluated sequentially to avoid duplicates)
+  const usedKeys = new Set();
+  const pickSkills = (matcher) => {
+    const matched = [];
+    for (const s of normalizedSkills) {
+      const key = s.toLowerCase();
+      if (usedKeys.has(key)) continue;
+      if (matcher(key)) {
+        usedKeys.add(key);
+        matched.push(s);
+      }
+    }
+    return matched;
+  };
+
+  const langSkills = pickSkills((k) =>
+    /^(javascript|js|typescript|ts|python|c\+\+|c#|java|c)$/.test(k)
   );
-
-  const frontendSkills = skills.filter((s) => {
-    const clean = String(s || '').trim().toLowerCase();
-    return (
-      /react|next|tailwind|bootstrap|vue|angular|html|css/i.test(clean) && !langSkills.includes(s)
-    );
-  });
-
-  const backendSkills = skills.filter((s) => {
-    const clean = String(s || '').trim().toLowerCase();
-    return (
-      /node|express|spring|rest|api/i.test(clean) &&
-      !langSkills.includes(s) &&
-      !frontendSkills.includes(s)
-    );
-  });
-
-  const databaseSkills = skills.filter((s) =>
-    /mongo|mongoose|sql|postgres|mysql/i.test(String(s || '').trim())
+  const frontendSkills = pickSkills((k) =>
+    /react|next|tailwind|bootstrap|vue|angular|html|css/.test(k)
   );
-
-  const toolSkills = skills.filter((s) =>
-    /git|github|postman|vercel|render|docker|linux|aws|junit|socket|webrtc/i.test(
-      String(s || '').trim()
-    )
+  const backendSkills = pickSkills((k) =>
+    /node|express|spring|rest|api/.test(k)
   );
-
-  const otherSkills = skills.filter(
-    (s) =>
-      !langSkills.includes(s) &&
-      !frontendSkills.includes(s) &&
-      !backendSkills.includes(s) &&
-      !databaseSkills.includes(s) &&
-      !toolSkills.includes(s)
+  const databaseSkills = pickSkills((k) =>
+    /mongo|mongoose|sql|postgres|mysql/.test(k)
+  );
+  const toolSkills = pickSkills((k) =>
+    /git|github|postman|vercel|render|docker|linux|aws|junit|socket|webrtc/.test(k)
+  );
+  const otherSkills = normalizedSkills.filter(
+    (s) => !usedKeys.has(s.toLowerCase())
   );
 
   const linkStyle = {
@@ -213,7 +286,7 @@ export default function ResumePreview() {
 
   return (
     <div style={{ background: '#525659', minHeight: '100vh', padding: '30px 0' }}>
-      {/* Toolbar */}
+      {/* Top toolbar (hidden when printing) */}
       <div
         style={{
           maxWidth: '800px',
@@ -275,7 +348,7 @@ export default function ResumePreview() {
         </div>
       </div>
 
-      {/* Resume Document Sheet */}
+      {/* Printable A4/Letter-style resume sheet */}
       <div
         className="resume-sheet"
         style={{
@@ -288,7 +361,7 @@ export default function ResumePreview() {
           fontFamily: 'Arial, Helvetica, sans-serif',
         }}
       >
-        {/* Header */}
+        {/* Contact & profile links header */}
         <div
           style={{
             textAlign: 'center',
@@ -335,13 +408,23 @@ export default function ResumePreview() {
               }}
             >
               {githubHref && (
-                <a href={githubHref} target="_blank" rel="noreferrer" style={linkStyle}>
+                <a
+                  href={githubHref}
+                  target="_blank"
+                  rel="noreferrer"
+                  style={linkStyle}
+                >
                   {githubLabel}
                 </a>
               )}
               {githubHref && linkedinHref && <span>  |  </span>}
               {linkedinHref && (
-                <a href={linkedinHref} target="_blank" rel="noreferrer" style={linkStyle}>
+                <a
+                  href={linkedinHref}
+                  target="_blank"
+                  rel="noreferrer"
+                  style={linkStyle}
+                >
                   {linkedinLabel}
                 </a>
               )}
@@ -364,7 +447,14 @@ export default function ResumePreview() {
             >
               Summary
             </h3>
-            <p style={{ margin: 0, fontSize: '10.5px', lineHeight: '1.4', color: '#222' }}>
+            <p
+              style={{
+                margin: 0,
+                fontSize: '10.5px',
+                lineHeight: '1.4',
+                color: '#222',
+              }}
+            >
               {summaryText}
             </p>
           </div>
@@ -387,7 +477,13 @@ export default function ResumePreview() {
             </h3>
             {education.map((edu, idx) => (
               <div key={idx} style={{ marginBottom: '6px', fontSize: '10.5px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 'bold' }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    fontWeight: 'bold',
+                  }}
+                >
                   <span>{edu.school}</span>
                   <span>{edu.year || edu.dates}</span>
                 </div>
@@ -418,22 +514,39 @@ export default function ResumePreview() {
             {experience.map((work, idx) => {
               const workBullets = String(work.description || '')
                 .split(/\r?\n/)
-                .map((line) => line.replace(/^[•\-\*]\s*/, '').trim())
+                .map((line) => line.replace(/^[•\-*]\s*/, '').trim())
                 .filter((line) => !isJunkLine(line));
 
               return (
                 <div key={idx} style={{ marginBottom: '7px', fontSize: '10.5px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 'bold' }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      fontWeight: 'bold',
+                    }}
+                  >
                     <span>
                       {work.position}
                       {work.company ? (
-                        <span style={{ fontWeight: 'normal' }}> — {work.company}</span>
+                        <span style={{ fontWeight: 'normal' }}>
+                          {' '}
+                          — {work.company}
+                        </span>
                       ) : null}
                     </span>
-                    <span style={{ fontWeight: 'normal' }}>{work.years || work.date}</span>
+                    <span style={{ fontWeight: 'normal' }}>
+                      {work.years || work.date}
+                    </span>
                   </div>
                   {workBullets.length > 0 && (
-                    <ul style={{ margin: '3px 0 0 16px', padding: 0, lineHeight: '1.35' }}>
+                    <ul
+                      style={{
+                        margin: '3px 0 0 16px',
+                        padding: 0,
+                        lineHeight: '1.35',
+                      }}
+                    >
                       {workBullets.map((pt, bIdx) => (
                         <li key={bIdx} style={{ marginBottom: '2px' }}>
                           {pt.replace(/\.$/, '')}.
@@ -465,11 +578,13 @@ export default function ResumePreview() {
             {projects.map((proj, idx) => {
               const rawDesc = proj.description || '';
               const points = (Array.isArray(rawDesc) ? rawDesc : [rawDesc])
-                .flatMap((item) => (typeof item === 'string' ? item.split(/\r?\n/) : [item]))
+                .flatMap((item) =>
+                  typeof item === 'string' ? item.split(/\r?\n/) : [item]
+                )
                 .map((s) =>
                   s != null
                     ? String(s)
-                        .replace(/^[•\-\*]\s*/, '')
+                        .replace(/^[•\-*]\s*/, '')
                         .trim()
                         .replace(/\.$/, '')
                     : ''
@@ -481,18 +596,35 @@ export default function ResumePreview() {
 
               return (
                 <div key={idx} style={{ marginBottom: '8px', fontSize: '10.5px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 'bold' }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      fontWeight: 'bold',
+                    }}
+                  >
                     <span>
                       {proj.title}
                       {proj.techStack ? (
-                        <span style={{ fontWeight: 'normal' }}> | {proj.techStack}</span>
+                        <span style={{ fontWeight: 'normal' }}>
+                          {' '}
+                          | {proj.techStack}
+                        </span>
                       ) : null}
                     </span>
-                    <span style={{ fontWeight: 'normal' }}>{proj.years || proj.date}</span>
+                    <span style={{ fontWeight: 'normal' }}>
+                      {proj.years || proj.date}
+                    </span>
                   </div>
 
                   {points.length > 0 && (
-                    <ul style={{ margin: '3px 0 2px 16px', padding: 0, lineHeight: '1.35' }}>
+                    <ul
+                      style={{
+                        margin: '3px 0 2px 16px',
+                        padding: 0,
+                        lineHeight: '1.35',
+                      }}
+                    >
                       {points.map((pt, i) => (
                         <li key={i} style={{ marginBottom: '2px' }}>
                           {pt}.
@@ -503,7 +635,12 @@ export default function ResumePreview() {
 
                   {projUrl && (
                     <div style={{ margin: '2px 0 0 16px', fontSize: '9.8px' }}>
-                      <a href={projUrl} target="_blank" rel="noreferrer" style={linkStyle}>
+                      <a
+                        href={projUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        style={linkStyle}
+                      >
                         {formatDisplayUrl(projUrl)}
                       </a>
                     </div>
@@ -529,14 +666,22 @@ export default function ResumePreview() {
             >
               Certificates / Achievements
             </h3>
-            <ul style={{ margin: '3px 0 0 16px', padding: 0, fontSize: '10.5px', lineHeight: '1.35' }}>
+            <ul
+              style={{
+                margin: '3px 0 0 16px',
+                padding: 0,
+                fontSize: '10.5px',
+                lineHeight: '1.35',
+              }}
+            >
               {certifications.map((cert, idx) => {
-                const title = typeof cert === 'string' ? cert : cert.title;
-                const issuer = cert.issuer ? `— ${cert.issuer}` : '';
-                const date = cert.issueDate ? `(${cert.issueDate})` : '';
+                const title = typeof cert === 'string' ? cert : cert?.title || '';
+                const issuer = cert?.issuer ? `— ${cert.issuer}` : '';
+                const date = cert?.issueDate ? `(${cert.issueDate})` : '';
+                if (!title && !issuer) return null;
                 return (
                   <li key={idx} style={{ marginBottom: '2px' }}>
-                    <strong>{title}</strong> {issuer} {date}
+                    {title && <strong>{title}</strong>} {issuer} {date}
                   </li>
                 );
               })}
@@ -545,7 +690,7 @@ export default function ResumePreview() {
         )}
 
         {/* Technical Skills Section */}
-        {skills.length > 0 && (
+        {normalizedSkills.length > 0 && (
           <div>
             <h3
               style={{
@@ -562,32 +707,38 @@ export default function ResumePreview() {
             <div style={{ fontSize: '10.5px', lineHeight: '1.4' }}>
               {langSkills.length > 0 && (
                 <div>
-                  <strong>Languages:</strong> {langSkills.map(formatSkillName).join(', ')}
+                  <strong>Languages:</strong>{' '}
+                  {langSkills.map(formatSkillName).join(', ')}
                 </div>
               )}
               {frontendSkills.length > 0 && (
                 <div>
-                  <strong>Frontend:</strong> {frontendSkills.map(formatSkillName).join(', ')}
+                  <strong>Frontend:</strong>{' '}
+                  {frontendSkills.map(formatSkillName).join(', ')}
                 </div>
               )}
               {backendSkills.length > 0 && (
                 <div>
-                  <strong>Backend:</strong> {backendSkills.map(formatSkillName).join(', ')}
+                  <strong>Backend:</strong>{' '}
+                  {backendSkills.map(formatSkillName).join(', ')}
                 </div>
               )}
               {databaseSkills.length > 0 && (
                 <div>
-                  <strong>Databases:</strong> {databaseSkills.map(formatSkillName).join(', ')}
+                  <strong>Databases:</strong>{' '}
+                  {databaseSkills.map(formatSkillName).join(', ')}
                 </div>
               )}
               {toolSkills.length > 0 && (
                 <div>
-                  <strong>Tools & Technologies:</strong> {toolSkills.map(formatSkillName).join(', ')}
+                  <strong>Tools & Technologies:</strong>{' '}
+                  {toolSkills.map(formatSkillName).join(', ')}
                 </div>
               )}
               {otherSkills.length > 0 && (
                 <div>
-                  <strong>Additional:</strong> {otherSkills.map(formatSkillName).join(', ')}
+                  <strong>Additional:</strong>{' '}
+                  {otherSkills.map(formatSkillName).join(', ')}
                 </div>
               )}
             </div>
@@ -595,6 +746,7 @@ export default function ResumePreview() {
         )}
       </div>
 
+      {/* Print-only overrides to strip shadows, toolbar buttons, and page margins */}
       <style jsx global>{`
         @page {
           margin: 10mm;

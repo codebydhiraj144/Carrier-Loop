@@ -1,3 +1,4 @@
+/* Centered-width wrapper for the connection requests list */
 .container {
   width: 100%;
   max-width: 680px;
@@ -12,6 +13,7 @@
   margin: 0 0 1.2rem 0;
 }
 
+/* White card container holding stacked request rows */
 .requestList {
   display: flex;
   flex-direction: column;
@@ -22,6 +24,7 @@
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
 }
 
+/* Individual connection request row */
 .requestCard {
   display: flex;
   align-items: center;
@@ -39,6 +42,7 @@
   background-color: #f8fafc;
 }
 
+/* Clickable avatar + name/handle area */
 .userLeft {
   display: flex;
   align-items: center;
@@ -74,6 +78,7 @@
   margin: 0;
 }
 
+/* Accept / Ignore button group */
 .actionButtons {
   display: flex;
   align-items: center;
@@ -113,6 +118,7 @@
   color: #0f172a;
 }
 
+/* Fallback box when there are no pending requests */
 .emptyState {
   text-align: center;
   padding: 3rem 1rem;

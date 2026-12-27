@@ -5,12 +5,17 @@ import UserLayout from "@/layout/UserLayout";
 import DashboardLayout from "@/layout/DashboardLayout";
 import styles from "./index.module.css";
 
-const API_BASE = "http://localhost:9090";
+// Backend base URL for jobs and application endpoints
+const API_BASE = String(
+  process.env.NEXT_PUBLIC_API_URL || "http://localhost:9090"
+).replace(/\/+$/, "");
 
+// Build Authorization header when a bearer token is present
 const getAuthConfig = (token) => ({
   headers: token ? { Authorization: `Bearer ${token}` } : {},
 });
 
+// Format numeric pay values with ₹ and Indian comma grouping
 const formatPay = (pay) => {
   if (!pay) return "";
   const digits = Number(String(pay).replace(/[^\d]/g, ""));
@@ -19,6 +24,7 @@ const formatPay = (pay) => {
     : pay;
 };
 
+// Format timestamps into a readable Indian date & time string
 const formatDateTime = (value) => {
   if (!value) return "";
   const d = new Date(value);
@@ -35,18 +41,22 @@ const formatDateTime = (value) => {
 export default function StudentJobsPage() {
   const router = useRouter();
 
+  // Auth, board data, and filter state
   const [token, setToken] = useState("");
   const [jobs, setJobs] = useState([]);
   const [applications, setApplications] = useState([]);
   const [savedIds, setSavedIds] = useState([]);
   const [activeFilter, setActiveFilter] = useState("all"); // all | Internship | Full-Time | saved | applied
   const [searchTerm, setSearchTerm] = useState("");
+
+  // Split-pane selection, quick cover note, and submission feedback
   const [selectedJobId, setSelectedJobId] = useState(null);
   const [coverNote, setCoverNote] = useState("");
   const [loading, setLoading] = useState(true);
   const [applyingJobId, setApplyingJobId] = useState(null);
   const [feedback, setFeedback] = useState({ type: "", text: "" });
 
+  // Require a token before rendering the student board; hydrate bookmarked IDs from localStorage
   useEffect(() => {
     const savedToken = localStorage.getItem("token");
     if (!savedToken) {
@@ -63,38 +73,46 @@ export default function StudentJobsPage() {
     } catch (_) {}
   }, [router]);
 
-  const loadBoardData = useCallback(async (authToken) => {
-    if (!authToken) return;
-    setLoading(true);
-    try {
-      const config = getAuthConfig(authToken);
-      const [jobsRes, appsRes] = await Promise.all([
-        axios.get(`${API_BASE}/jobs`, config),
-        axios.get(`${API_BASE}/applications/me`, config).catch(() => ({ data: { applications: [] } })),
-      ]);
+  // Fetch all jobs and the current student's submitted applications in parallel
+  const loadBoardData = useCallback(
+    async (authToken) => {
+      if (!authToken) return;
+      setLoading(true);
+      try {
+        const config = getAuthConfig(authToken);
+        const [jobsRes, appsRes] = await Promise.all([
+          axios.get(`${API_BASE}/jobs`, config),
+          axios
+            .get(`${API_BASE}/applications/me`, config)
+            .catch(() => ({ data: { applications: [] } })),
+        ]);
 
-      const jobList = jobsRes.data?.jobs || jobsRes.data || [];
-      const appList = appsRes.data?.applications || appsRes.data || [];
+        const jobList = jobsRes.data?.jobs || jobsRes.data || [];
+        const appList = appsRes.data?.applications || appsRes.data || [];
 
-      setJobs(Array.isArray(jobList) ? jobList : []);
-      setApplications(Array.isArray(appList) ? appList : []);
-    } catch (err) {
-      if (err?.response?.status === 401) {
-        router.replace("/login");
-        return;
+        setJobs(Array.isArray(jobList) ? jobList : []);
+        setApplications(Array.isArray(appList) ? appList : []);
+      } catch (err) {
+        if (err?.response?.status === 401) {
+          router.replace("/login");
+          return;
+        }
+        setFeedback({ type: "error", text: "Failed to load jobs board." });
+      } finally {
+        setLoading(false);
       }
-      setFeedback({ type: "error", text: "Failed to load jobs board." });
-    } finally {
-      setLoading(false);
-    }
-  }, [router]);
+    },
+    [router]
+  );
 
+  // Load jobs and applications once the token is ready
   useEffect(() => {
     if (token) {
       loadBoardData(token);
     }
   }, [token, loadBoardData]);
 
+  // Quick lookup: jobId -> application record
   const appliedByJobId = useMemo(() => {
     const map = {};
     applications.forEach((app) => {
@@ -106,6 +124,7 @@ export default function StudentJobsPage() {
     return map;
   }, [applications]);
 
+  // Split jobs into unapplied (open) and already-applied buckets
   const openJobs = useMemo(
     () => jobs.filter((job) => !appliedByJobId[String(job._id).trim()]),
     [jobs, appliedByJobId]
@@ -118,6 +137,7 @@ export default function StudentJobsPage() {
 
   const savedSet = useMemo(() => new Set(savedIds.map(String)), [savedIds]);
 
+  // Apply search query and active tab filter (All, Internship, Full-Time, Saved, Applied)
   const visibleJobs = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     const matchesSearch = (job) => {
@@ -140,7 +160,9 @@ export default function StudentJobsPage() {
     }
 
     if (activeFilter === "saved") {
-      return jobs.filter((job) => savedSet.has(String(job._id)) && matchesSearch(job));
+      return jobs.filter(
+        (job) => savedSet.has(String(job._id)) && matchesSearch(job)
+      );
     }
 
     return openJobs.filter((job) => {
@@ -151,37 +173,53 @@ export default function StudentJobsPage() {
     });
   }, [activeFilter, searchTerm, jobs, openJobs, appliedJobs, savedSet]);
 
+  // Keep the selected job in the detail pane, defaulting to the first visible item
   const selectedJob = useMemo(() => {
     if (!visibleJobs.length) return null;
     if (selectedJobId) {
-      const found = visibleJobs.find((j) => String(j._id) === String(selectedJobId));
+      const found = visibleJobs.find(
+        (j) => String(j._id) === String(selectedJobId)
+      );
       if (found) return found;
     }
     return visibleJobs[0];
   }, [visibleJobs, selectedJobId]);
 
+  const handleSelectJob = (jobId) => {
+    if (String(selectedJobId) !== String(jobId)) {
+      setSelectedJobId(String(jobId));
+      setCoverNote("");
+    }
+  };
+
+  // Bookmark or remove a job in localStorage
   const toggleSaveJob = (jobId) => {
     const key = String(jobId);
     setSavedIds((prev) => {
       const exists = prev.includes(key);
       const next = exists ? prev.filter((id) => id !== key) : [...prev, key];
-      localStorage.setItem("savedJobs", JSON.stringify(next));
+      try {
+        localStorage.setItem("savedJobs", JSON.stringify(next));
+      } catch (_) {}
       return next;
     });
   };
 
+  // Submit an application, switch to the Applied tab, and show confirmation
   const handleApply = async (jobId) => {
-    if (!token || !jobId || appliedByJobId[String(jobId)]) return;
-    setApplyingJobId(jobId);
+    const idStr = String(jobId || "");
+    if (!token || !idStr || appliedByJobId[idStr] || applyingJobId) return;
+
+    setApplyingJobId(idStr);
     setFeedback({ type: "", text: "" });
     try {
       const res = await axios.post(
         `${API_BASE}/applications/apply`,
-        { jobId, coverNote: coverNote.trim() },
+        { jobId: idStr, coverNote: coverNote.trim() },
         getAuthConfig(token)
       );
       const createdApp = res.data?.application || {
-        jobId,
+        jobId: idStr,
         status: "Applied",
         isRead: false,
         createdAt: new Date().toISOString(),
@@ -189,9 +227,16 @@ export default function StudentJobsPage() {
       setApplications((prev) => [createdApp, ...prev]);
       setCoverNote("");
       setActiveFilter("applied");
-      setSelectedJobId(jobId);
-      setFeedback({ type: "success", text: "Application submitted and moved to Applied." });
+      setSelectedJobId(idStr);
+      setFeedback({
+        type: "success",
+        text: "Application submitted and moved to Applied.",
+      });
     } catch (err) {
+      if (err?.response?.status === 401) {
+        router.replace("/login");
+        return;
+      }
       setFeedback({
         type: "error",
         text: err?.response?.data?.message || "Could not submit application.",
@@ -207,6 +252,7 @@ export default function StudentJobsPage() {
     <UserLayout>
       <DashboardLayout>
         <div className={styles.page}>
+          {/* Board header & open-role count */}
           <div className={styles.banner}>
             <div>
               <span className={styles.pill}>Student Jobs Board</span>
@@ -218,6 +264,7 @@ export default function StudentJobsPage() {
             <div className={styles.openBadge}>{openJobs.length} Open</div>
           </div>
 
+          {/* Search input + filter tabs */}
           <div className={styles.toolbar}>
             <input
               type="text"
@@ -241,6 +288,7 @@ export default function StudentJobsPage() {
                   onClick={() => {
                     setActiveFilter(tab.id);
                     setSelectedJobId(null);
+                    setCoverNote("");
                   }}
                   className={`${styles.tab} ${
                     activeFilter === tab.id ? styles.tabActive : ""
@@ -252,16 +300,20 @@ export default function StudentJobsPage() {
             </div>
           </div>
 
+          {/* Status or error banner */}
           {feedback.text && (
             <div
               className={
-                feedback.type === "error" ? styles.errorBanner : styles.successBanner
+                feedback.type === "error"
+                  ? styles.errorBanner
+                  : styles.successBanner
               }
             >
               {feedback.text}
             </div>
           )}
 
+          {/* Split-pane job list and detail viewer */}
           {loading ? (
             <div className={styles.empty}>Loading jobs...</div>
           ) : visibleJobs.length === 0 ? (
@@ -269,11 +321,12 @@ export default function StudentJobsPage() {
               {activeFilter === "applied"
                 ? "You haven't applied to any jobs yet."
                 : activeFilter === "saved"
-                ? "No saved jobs match your filter."
-                : "No open jobs match your filter."}
+                  ? "No saved jobs match your filter."
+                  : "No open jobs match your filter."}
             </div>
           ) : (
             <div className={styles.split}>
+              {/* Left column: clickable job cards */}
               <div className={styles.list}>
                 {visibleJobs.map((job) => {
                   const id = String(job._id);
@@ -286,8 +339,18 @@ export default function StudentJobsPage() {
                   return (
                     <div
                       key={id}
-                      onClick={() => setSelectedJobId(id)}
-                      className={`${styles.card} ${isSelected ? styles.cardSelected : ""}`}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => handleSelectJob(id)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          handleSelectJob(id);
+                        }
+                      }}
+                      className={`${styles.card} ${
+                        isSelected ? styles.cardSelected : ""
+                      }`}
                     >
                       <div className={styles.initials}>{initials}</div>
                       <div className={styles.cardBody}>
@@ -297,7 +360,11 @@ export default function StudentJobsPage() {
                           {pay ? ` • ${pay}` : ""}
                         </div>
                         <div className={styles.cardTags}>
-                          {app && <span className={styles.appliedText}>{app.status || "Applied"}</span>}
+                          {app && (
+                            <span className={styles.appliedText}>
+                              {app.status || "Applied"}
+                            </span>
+                          )}
                           <span>{job.jobType}</span>
                         </div>
                       </div>
@@ -316,6 +383,7 @@ export default function StudentJobsPage() {
                 })}
               </div>
 
+              {/* Right column: selected job details & application form */}
               {selectedJob && (
                 <div className={styles.details}>
                   <div className={styles.detailsHeader}>
@@ -325,14 +393,20 @@ export default function StudentJobsPage() {
                     <div>
                       <h2 className={styles.detailsTitle}>{selectedJob.title}</h2>
                       <div className={styles.cardMeta}>
-                        {selectedJob.company} • {selectedJob.location || "Remote"}
+                        {selectedJob.company} •{" "}
+                        {selectedJob.location || "Remote"}
                       </div>
                       <div className={styles.dates}>
                         {selectedJob.createdAt && (
-                          <span>Posted {formatDateTime(selectedJob.createdAt)}</span>
+                          <span>
+                            Posted {formatDateTime(selectedJob.createdAt)}
+                          </span>
                         )}
                         {selectedApp?.createdAt && (
-                          <span> • Applied {formatDateTime(selectedApp.createdAt)}</span>
+                          <span>
+                            {" "}
+                            • Applied {formatDateTime(selectedApp.createdAt)}
+                          </span>
                         )}
                       </div>
                     </div>
@@ -344,7 +418,9 @@ export default function StudentJobsPage() {
                       {selectedJob.experienceLevel || "0–1 yrs (Fresher)"}
                     </span>
                     {selectedJob.batchEligibility && (
-                      <span className={styles.chip}>Batch: {selectedJob.batchEligibility}</span>
+                      <span className={styles.chip}>
+                        Batch: {selectedJob.batchEligibility}
+                      </span>
                     )}
                   </div>
 
@@ -354,6 +430,7 @@ export default function StudentJobsPage() {
                     </div>
                   )}
 
+                  {/* Application status pills or Apply/Save controls */}
                   <div className={styles.actionRow}>
                     {selectedApp ? (
                       <>
@@ -361,17 +438,21 @@ export default function StudentJobsPage() {
                           {selectedApp.status || "Applied"}
                         </span>
                         {selectedApp.isRead && (
-                          <span className={styles.readPill}>Read by Recruiter</span>
+                          <span className={styles.readPill}>
+                            Read by Recruiter
+                          </span>
                         )}
                       </>
                     ) : (
                       <button
                         type="button"
-                        disabled={applyingJobId === selectedJob._id}
+                        disabled={applyingJobId === String(selectedJob._id)}
                         onClick={() => handleApply(selectedJob._id)}
                         className={styles.applyBtn}
                       >
-                        {applyingJobId === selectedJob._id ? "Applying..." : "Apply Now"}
+                        {applyingJobId === String(selectedJob._id)
+                          ? "Applying..."
+                          : "Apply Now"}
                       </button>
                     )}
 
@@ -380,10 +461,13 @@ export default function StudentJobsPage() {
                       onClick={() => toggleSaveJob(selectedJob._id)}
                       className={styles.outlineBtn}
                     >
-                      {savedSet.has(String(selectedJob._id)) ? "Saved" : "Save Job"}
+                      {savedSet.has(String(selectedJob._id))
+                        ? "Saved"
+                        : "Save Job"}
                     </button>
                   </div>
 
+                  {/* Optional note box shown before applying */}
                   {!selectedApp && (
                     <textarea
                       value={coverNote}
@@ -408,7 +492,9 @@ export default function StudentJobsPage() {
 
                   <div className={styles.section}>
                     <div className={styles.sectionLabel}>ABOUT THE ROLE</div>
-                    <p className={styles.description}>{selectedJob.description}</p>
+                    <p className={styles.description}>
+                      {selectedJob.description}
+                    </p>
                   </div>
                 </div>
               )}

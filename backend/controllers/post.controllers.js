@@ -5,9 +5,11 @@ import Comment from "../models/comments.model.js";
 import Profile from "../models/profile.model.js";
 import { createNotification } from "../utils/createNotification.js";
 
+// Get the authenticated user's ID from supported authentication formats.
 const getAuthUserId = (req) =>
   req.user?._id || req.user?.id || req.userId || null;
 
+// Support both the current mediaList format and older single-media posts.
 const normalizeMediaList = (post) => {
   if (Array.isArray(post?.mediaList) && post.mediaList.length > 0) {
     return post.mediaList.filter(Boolean);
@@ -15,10 +17,17 @@ const normalizeMediaList = (post) => {
   return post?.media ? [post.media] : [];
 };
 
+const unverifiedResponse = (res, actionText) =>
+  res.status(403).json({
+    code: "EMAIL_NOT_VERIFIED",
+    message: `Please verify your email address before ${actionText}.`,
+  });
+
 export const activecheck = async (req, res) => {
   return res.status(200).json({ message: "RUNNING" });
 };
 
+// Create a post with text, uploaded media, and notifications for connections.
 export const createPost = async (req, res) => {
   try {
     const authUserId = getAuthUserId(req);
@@ -27,10 +36,15 @@ export const createPost = async (req, res) => {
     }
 
     const user = await User.findById(authUserId).select(
-      "_id name username profilepicture"
+      "_id name username profilepicture isVerified"
     );
     if (!user) {
       return res.status(404).json({ message: "User not found" });
+    }
+
+    // Soft gate (Option 1): allow browsing & login, require verified email to publish posts.
+    if (!user.isVerified) {
+      return unverifiedResponse(res, "publishing posts");
     }
 
     const body = (req.body?.body ?? "").trim();
@@ -68,18 +82,21 @@ export const createPost = async (req, res) => {
     );
     const connectionIds = authorProfile?.connections || [];
 
+    // Notify connections without allowing notification failures to cancel post creation.
     if (connectionIds.length > 0) {
       const results = await Promise.allSettled(
-        connectionIds.map((connUserId) =>
-          createNotification({
-            recipientId: connUserId,
-            senderId: user._id,
-            type: "NEW_POST",
-            title: "New Post from Connection",
-            message: `${user.name} published a new post.`,
-            link: `/dashboard?postId=${post._id}`,
-          })
-        )
+        connectionIds
+          .filter((connUserId) => String(connUserId) !== String(user._id))
+          .map((connUserId) =>
+            createNotification({
+              recipientId: connUserId,
+              senderId: user._id,
+              type: "NEW_POST",
+              title: "New Post from Connection",
+              message: `${user.name} published a new post.`,
+              link: `/dashboard?postId=${post._id}`,
+            })
+          )
       );
 
       results.forEach((result) => {
@@ -107,6 +124,7 @@ export const createPost = async (req, res) => {
   }
 };
 
+// Fetch posts with author details, comments, and profile information.
 export const getAllPosts = async (req, res) => {
   try {
     const posts = await Post.find()
@@ -120,6 +138,7 @@ export const getAllPosts = async (req, res) => {
       profiles.map((prof) => [String(prof.userId), prof])
     );
 
+    // Attach profiles and normalize media before returning posts to the client.
     const enrichedPosts = posts.map((post) => {
       const obj = post.toObject();
       const prof = obj.userId?._id
@@ -138,6 +157,52 @@ export const getAllPosts = async (req, res) => {
   }
 };
 
+// Update a post only when the authenticated user owns it.
+export const updatePost = async (req, res) => {
+  const post_id = req.body?.post_id || req.body?.postId;
+  const body = (req.body?.body ?? "").trim();
+
+  try {
+    const userId = getAuthUserId(req);
+    if (!userId) {
+      return res.status(401).json({ message: "Authentication required." });
+    }
+    if (!post_id || !mongoose.Types.ObjectId.isValid(post_id)) {
+      return res.status(400).json({ message: "Valid post_id is required" });
+    }
+
+    const post = await Post.findById(post_id);
+    if (!post) {
+      return res.status(404).json({ message: "Post not found" });
+    }
+
+    if (post.userId.toString() !== userId.toString()) {
+      return res
+        .status(403)
+        .json({ message: "Unauthorized to update this post" });
+    }
+
+    const mediaList = normalizeMediaList(post);
+    if (!body && mediaList.length === 0) {
+      return res
+        .status(400)
+        .json({ message: "Post text or media is required." });
+    }
+
+    post.body = body;
+    post.editedAt = new Date();
+    await post.save();
+
+    return res.status(200).json({
+      message: "Post updated successfully",
+      post,
+    });
+  } catch (error) {
+    return res.status(500).json({ message: error.message });
+  }
+};
+
+// Delete a post after verifying that it belongs to the current user.
 export const deletePost = async (req, res) => {
   const post_id = req.body?.post_id || req.body?.postId;
 
@@ -168,6 +233,7 @@ export const deletePost = async (req, res) => {
   }
 };
 
+// Create comments or replies and notify the relevant users.
 export const commentPost = async (req, res) => {
   const { commentBody, parentCommentId } = req.body || {};
   const post_id = req.body?.post_id || req.body?.postId;
@@ -187,9 +253,13 @@ export const commentPost = async (req, res) => {
         .json({ message: "Valid post_id and commentBody are required" });
     }
 
-    const user = await User.findById(userId).select("_id name");
+    const user = await User.findById(userId).select("_id name isVerified");
     if (!user) {
       return res.status(404).json({ message: "User not found" });
+    }
+
+    if (!user.isVerified) {
+      return unverifiedResponse(res, "commenting on posts");
     }
 
     const post = await Post.findById(post_id);
@@ -197,43 +267,49 @@ export const commentPost = async (req, res) => {
       return res.status(404).json({ message: "Post not found" });
     }
 
+    const trimmedComment = commentBody.trim();
     const comment = new Comment({
       userId: user._id,
       postId: post._id,
-      body: commentBody.trim(),
-      comment: commentBody.trim(),
+      body: trimmedComment,
+      comment: trimmedComment,
     });
 
     await comment.save();
 
+    // Determine whether this is a reply so the parent commenter can be notified.
     let parentComment = null;
     if (parentCommentId && mongoose.Types.ObjectId.isValid(parentCommentId)) {
       parentComment = await Comment.findById(parentCommentId).select("userId");
     }
 
     const isReply = Boolean(parentComment && parentComment.userId);
+    const commenterId = String(user._id);
+    const postOwnerId = String(post.userId);
+    const parentOwnerId = isReply ? String(parentComment.userId) : null;
     const postLink = `/dashboard?postId=${post._id}&openComments=1`;
+    const preview = trimmedComment.slice(0, 50);
 
-    if (isReply) {
+    if (isReply && parentOwnerId && parentOwnerId !== commenterId) {
       await createNotification({
         recipientId: parentComment.userId,
         senderId: user._id,
         type: "POST_COMMENT",
         title: "New Reply",
-        message: `${user.name} replied to your comment: "${commentBody.slice(0, 50)}"`,
+        message: `${user.name} replied to your comment: "${preview}"`,
         link: postLink,
       });
     }
 
-    if (!isReply || String(post.userId) !== String(parentComment.userId)) {
+    if (postOwnerId !== commenterId && postOwnerId !== parentOwnerId) {
       await createNotification({
         recipientId: post.userId,
         senderId: user._id,
         type: "POST_COMMENT",
         title: isReply ? "New Reply on Your Post" : "New Comment",
         message: isReply
-          ? `${user.name} replied to a comment on your post: "${commentBody.slice(0, 50)}"`
-          : `${user.name} commented on your post: "${commentBody.slice(0, 50)}"`,
+          ? `${user.name} replied to a comment on your post: "${preview}"`
+          : `${user.name} commented on your post: "${preview}"`,
         link: postLink,
       });
     }
@@ -247,6 +323,7 @@ export const commentPost = async (req, res) => {
   }
 };
 
+// Retrieve comments with their authors' profile information.
 export const getCommentsByPost = async (req, res) => {
   const post_id = req.query?.post_id || req.query?.postId;
 
@@ -284,6 +361,7 @@ export const getCommentsByPost = async (req, res) => {
   }
 };
 
+// Allow comment deletion only by its original author.
 export const deleteComment = async (req, res) => {
   const comment_id = req.body?.comment_id || req.body?.commentId;
 
@@ -314,6 +392,7 @@ export const deleteComment = async (req, res) => {
   }
 };
 
+// Toggle a user's like and notify the post owner when a new like is added.
 export const incrementLikes = async (req, res) => {
   const post_id = req.body?.post_id || req.body?.postId;
 
@@ -326,9 +405,13 @@ export const incrementLikes = async (req, res) => {
       return res.status(400).json({ message: "Valid post_id is required" });
     }
 
-    const user = await User.findById(userId).select("_id name");
+    const user = await User.findById(userId).select("_id name isVerified");
     if (!user) {
       return res.status(404).json({ message: "User not found" });
+    }
+
+    if (!user.isVerified) {
+      return unverifiedResponse(res, "liking posts");
     }
 
     const existingPost = await Post.findOne({ _id: post_id, likes: user._id });
@@ -336,6 +419,7 @@ export const incrementLikes = async (req, res) => {
     let updatedPost;
     let isLiked = false;
 
+    // Use MongoDB set operators to add or remove the user's like.
     if (existingPost) {
       updatedPost = await Post.findByIdAndUpdate(
         post_id,
@@ -356,7 +440,7 @@ export const incrementLikes = async (req, res) => {
       return res.status(404).json({ message: "Post not found" });
     }
 
-    if (isLiked) {
+    if (isLiked && String(updatedPost.userId) !== String(user._id)) {
       await createNotification({
         recipientId: updatedPost.userId,
         senderId: user._id,
@@ -378,6 +462,7 @@ export const incrementLikes = async (req, res) => {
   }
 };
 
+// Share an existing post by creating a new post with its content and media.
 export const sharePost = async (req, res) => {
   const { body } = req.body || {};
   const post_id = req.body?.post_id || req.body?.postId;
@@ -391,9 +476,13 @@ export const sharePost = async (req, res) => {
       return res.status(400).json({ message: "Valid post_id is required" });
     }
 
-    const user = await User.findById(userId).select("_id name");
+    const user = await User.findById(userId).select("_id name isVerified");
     if (!user) {
       return res.status(404).json({ message: "User not found" });
+    }
+
+    if (!user.isVerified) {
+      return unverifiedResponse(res, "sharing posts");
     }
 
     const originalPost = await Post.findById(post_id);
@@ -405,7 +494,7 @@ export const sharePost = async (req, res) => {
 
     const sharedPost = new Post({
       userId: user._id,
-      body: body || originalPost.body || "",
+      body: (body ?? "").trim() || originalPost.body || "",
       media: sharedMediaList[0] || "",
       mediaList: sharedMediaList,
       filetype: originalPost.filetype || "",
@@ -414,14 +503,16 @@ export const sharePost = async (req, res) => {
 
     await sharedPost.save();
 
-    await createNotification({
-      recipientId: originalPost.userId,
-      senderId: user._id,
-      type: "POST_SHARE",
-      title: "Post Shared",
-      message: `${user.name} shared your post.`,
-      link: `/dashboard?postId=${originalPost._id}`,
-    });
+    if (String(originalPost.userId) !== String(user._id)) {
+      await createNotification({
+        recipientId: originalPost.userId,
+        senderId: user._id,
+        type: "POST_SHARE",
+        title: "Post Shared",
+        message: `${user.name} shared your post.`,
+        link: `/dashboard?postId=${originalPost._id}`,
+      });
+    }
 
     return res.status(201).json({
       message: "Post shared successfully",

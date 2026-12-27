@@ -10,6 +10,7 @@ const PostSchema = new mongoose.Schema(
     body: {
       type: String,
       default: "",
+      trim: true,
     },
     likes: [
       {
@@ -33,6 +34,10 @@ const PostSchema = new mongoose.Schema(
       type: String,
       default: "",
     },
+    editedAt: {
+      type: Date,
+      default: null,
+    },
   },
   {
     timestamps: true,
@@ -41,6 +46,9 @@ const PostSchema = new mongoose.Schema(
   }
 );
 
+PostSchema.index({ createdAt: -1 });
+PostSchema.index({ userId: 1, createdAt: -1 });
+
 PostSchema.virtual("comments", {
   ref: "comment",
   localField: "_id",
@@ -48,6 +56,6 @@ PostSchema.virtual("comments", {
   count: true,
 });
 
-const post = mongoose.model("post", PostSchema);
+const post = mongoose.models.post || mongoose.model("post", PostSchema);
 
 export default post;

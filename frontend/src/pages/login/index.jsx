@@ -2,23 +2,41 @@ import UserLayout from '@/layout/UserLayout'
 import React, { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/router'
 import { useDispatch, useSelector } from 'react-redux'
-import { loginUser, registerUser } from '@/config/redux/action/authAction'
+import {
+  loginUser,
+  registerUser,
+  googleAuthUser,
+} from '@/config/redux/action/authAction'
 import { emptyMessage } from '@/config/redux/reducer/AuthReducer'
 import styles from './style.module.css'
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:9090'
+// Backend URL for direct auth endpoints like forgot-password
+const API_BASE = (
+  process.env.NEXT_PUBLIC_API_URL || 'http://localhost:9090'
+).replace(/\/+$/, '')
+
+// Allow only relative in-app paths so ?next= can't redirect to an external site
+function getSafeNextPath(nextQuery) {
+  if (typeof nextQuery !== 'string') return ''
+  if (!nextQuery.startsWith('/') || nextQuery.startsWith('//')) return ''
+  return nextQuery
+}
 
 function LoginComponent() {
   const authState = useSelector((state) => state.auth)
   const router = useRouter()
   const dispatch = useDispatch()
-  const hasRedirectedRef = useRef(false)
 
-  const [isLoginMethod, setIsLoginMethod] = useState(false)
+  // Refs stop duplicate redirects or accidental redirects before submitting
+  const hasRedirectedRef = useRef(false)
+  const authSubmittedRef = useRef(false)
+
+  // Screen mode & feedback banners
+  const [isLoginMethod, setIsLoginMethod] = useState(true) // false = Sign Up, true = Sign In
   const [errorMessage, setErrorMessage] = useState('')
   const [statusMessage, setStatusMessage] = useState('')
 
-  // Sign-up & sign-in fields
+  // Form inputs for registration and login
   const [role, setRole] = useState('student') // 'student' | 'recruiter'
   const [companyName, setCompanyName] = useState('')
   const [email, setEmail] = useState('')
@@ -26,46 +44,41 @@ function LoginComponent() {
   const [username, setUsername] = useState('')
   const [name, setName] = useState('')
 
-  // Email OTP verification state
-  const [showVerifyOtp, setShowVerifyOtp] = useState(false)
-  const [verifyCode, setVerifyCode] = useState('')
-  const [otpLoading, setOtpLoading] = useState(false)
-
-  // Forgot-password state
+  // Link-based forgot-password flow (single step: send reset link)
   const [showForgotPassword, setShowForgotPassword] = useState(false)
-  const [resetStep, setResetStep] = useState('request') // 'request' | 'confirm'
-  const [resetCode, setResetCode] = useState('')
-  const [newPassword, setNewPassword] = useState('')
+  const [resetLoading, setResetLoading] = useState(false)
 
   const userObj = authState?.user?.user || authState?.user || null
-  const isVerified = userObj?.isVerified !== false
 
+  // Resolve user role from Redux first, then localStorage
   const getUserRole = () => {
     const reduxRole =
       userObj?.role ||
       userObj?.userId?.role ||
       authState?.role
 
-    if (reduxRole) return reduxRole
+    if (reduxRole) return String(reduxRole).toLowerCase()
 
     if (typeof window !== 'undefined') {
       try {
         const savedUser = JSON.parse(localStorage.getItem('user') || 'null')
-        if (savedUser?.role) return savedUser.role
+        if (savedUser?.role) return String(savedUser.role).toLowerCase()
       } catch (_) {}
 
-      return localStorage.getItem('role') || 'student'
+      try {
+        const storageRole = localStorage.getItem('role')
+        if (storageRole) return String(storageRole).toLowerCase()
+      } catch (_) {}
     }
 
     return 'student'
   }
 
-  const activeRole = getUserRole()
-
-  // Reset redirect guard when leaving or returning to /login
+  // Clear redirect locks whenever navigation completes
   useEffect(() => {
     const handleRouteChange = () => {
       hasRedirectedRef.current = false
+      authSubmittedRef.current = false
     }
     router.events?.on('routeChangeComplete', handleRouteChange)
     return () => {
@@ -73,78 +86,69 @@ function LoginComponent() {
     }
   }, [router.events])
 
-  // Open the 6-digit email verification box right after registration
+  // Unlock redirect ref if Redux reports an auth failure or finishes without a session
   useEffect(() => {
-    if (
-      !isLoginMethod &&
-      !authState?.isError &&
-      userObj?.email &&
-      userObj?.isVerified === false
-    ) {
-      setEmail((prev) => prev || userObj.email)
-      setShowVerifyOtp(true)
+    if (authState?.isError) {
+      authSubmittedRef.current = false
     }
-  }, [isLoginMethod, authState?.isError, userObj?.email, userObj?.isVerified])
+  }, [authState?.isError])
 
-  // Open the OTP box if an unverified user signs in
-  useEffect(() => {
-    if (
-      isLoginMethod &&
-      !authState?.isError &&
-      authState?.loggedIn &&
-      userObj?.isVerified === false
-    ) {
-      if (userObj.email) {
-        setEmail((prev) => prev || userObj.email)
-      }
-      setShowVerifyOtp(true)
-    }
-  }, [isLoginMethod, authState?.isError, authState?.loggedIn, userObj?.email, userObj?.isVerified])
-
-  // Auto-redirect only on sign-in when authenticated with a token and verified
+  // Redirect after successful Sign In, Sign Up, or Google Sign-In
   useEffect(() => {
     if (!router.isReady || hasRedirectedRef.current) return
-    if (!isLoginMethod) return
+    if (!authSubmittedRef.current) return
+    if (authState?.isLoading) return
 
     const hasToken =
-      Boolean(authState?.token) ||
+      Boolean(authState?.isTokenThere) ||
       (typeof window !== 'undefined' && Boolean(localStorage.getItem('token')))
 
-    const explicitlyVerified =
-      userObj?.isVerified === true || userObj?.isVerified === undefined
-
-    if (authState?.loggedIn && hasToken && explicitlyVerified && isVerified) {
+    if (authState?.loggedIn && hasToken) {
       hasRedirectedRef.current = true
-      const target =
-        activeRole === 'recruiter' ? '/recruiter/dashboard' : '/dashboard'
+      authSubmittedRef.current = false
+
+      const resolvedRole = getUserRole()
+      const safeNext = getSafeNextPath(router.query?.next)
+      const defaultTarget =
+        resolvedRole === 'recruiter' ? '/recruiter/dashboard' : '/dashboard'
+      const target = safeNext || defaultTarget
+
       if (router.pathname !== target) {
         router.replace(target)
       }
+    } else if (authState?.isSuccess && !hasToken) {
+      authSubmittedRef.current = false
     }
   }, [
     router.isReady,
     router.pathname,
-    isLoginMethod,
+    router.query?.next,
+    authState?.isLoading,
+    authState?.isSuccess,
     authState?.loggedIn,
-    authState?.token,
-    userObj?.isVerified,
-    isVerified,
-    activeRole,
+    authState?.isTokenThere,
+    authState?.role,
+    authState?.user,
     router,
   ])
 
-  // Clear feedback and sub-flows when switching between Sign In and Sign Up
+  // Reset old messages and forgot-password view when toggling Sign In / Sign Up
   useEffect(() => {
     dispatch(emptyMessage())
     setErrorMessage('')
     setStatusMessage('')
     setShowForgotPassword(false)
-    setResetStep('request')
+    authSubmittedRef.current = false
   }, [isLoginMethod, dispatch])
 
+  // Validate and submit a new local account
   const handleRegister = () => {
     if (!name.trim() || !username.trim() || !email.trim() || !password) {
       setErrorMessage('All fields are required')
+      return
+    }
+    if (password.length < 6) {
+      setErrorMessage('Password must be at least 6 characters')
       return
     }
     if (role === 'recruiter' && !companyName.trim()) {
@@ -152,6 +156,7 @@ function LoginComponent() {
       return
     }
     hasRedirectedRef.current = false
+    authSubmittedRef.current = true
     setErrorMessage('')
     setStatusMessage('')
     dispatch(
@@ -166,165 +171,76 @@ function LoginComponent() {
     )
   }
 
+  // Validate and sign in with email + password
   const handleLogin = () => {
     if (!email.trim() || !password) {
       setErrorMessage('All fields are required')
       return
     }
     hasRedirectedRef.current = false
+    authSubmittedRef.current = true
     setErrorMessage('')
     setStatusMessage('')
     dispatch(loginUser({ email: email.trim(), password }))
   }
 
-  const postAuthJson = async (endpoint, payload) => {
-    const res = await fetch(`${API_BASE}${endpoint}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify(payload),
-    })
-    const data = await res.json().catch(() => ({}))
-    return { ok: res.ok, data }
-  }
-
-  const handleVerifyEmailOtp = async () => {
-    const targetEmail = (email || userObj?.email || '').trim()
-    if (!targetEmail || !verifyCode.trim()) {
-      setErrorMessage('Enter your email and 6-digit verification code')
-      return
-    }
-
-    setOtpLoading(true)
-    setErrorMessage('')
-    setStatusMessage('')
-    try {
-      const { ok, data } = await postAuthJson('/verify-email', {
-        email: targetEmail,
-        code: verifyCode.trim(),
-      })
-      if (!ok) {
-        setErrorMessage(data.message || 'Verification failed')
-        return
-      }
-
-      setStatusMessage('Email verified! You can now sign in.')
-      setShowVerifyOtp(false)
-      setVerifyCode('')
-      setIsLoginMethod(true)
-    } catch (_) {
-      setErrorMessage('Unable to verify email right now')
-    } finally {
-      setOtpLoading(false)
-    }
-  }
-
-  const handleResendOtp = async () => {
-    const targetEmail = (email || userObj?.email || '').trim()
-    if (!targetEmail) {
-      setErrorMessage('Enter your email first')
-      return
-    }
-
-    setOtpLoading(true)
-    setErrorMessage('')
-    setStatusMessage('')
-    try {
-      const { ok, data } = await postAuthJson('/send-verification-code', {
-        email: targetEmail,
-      })
-      if (!ok) {
-        setErrorMessage(data.message || 'Could not resend code')
-        return
-      }
-      setStatusMessage(data.message || 'Verification code sent')
-    } catch (_) {
-      setErrorMessage('Unable to resend code right now')
-    } finally {
-      setOtpLoading(false)
-    }
-  }
-
-  const handleSendResetCode = async () => {
+  // Ask backend to email a one-time password reset link
+  const handleSendResetLink = async () => {
     if (!email.trim()) {
-      setErrorMessage('Enter your email to receive a reset code')
+      setErrorMessage('Enter your email to receive a password reset link')
       return
     }
-    setOtpLoading(true)
+    setResetLoading(true)
     setErrorMessage('')
     setStatusMessage('')
     try {
-      const { ok, data } = await postAuthJson('/forgot-password', {
-        email: email.trim(),
+      const res = await fetch(`${API_BASE}/forgot-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ email: email.trim() }),
       })
-      if (!ok) {
-        setErrorMessage(data.message || 'Could not send reset code')
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setErrorMessage(data.message || 'Could not send reset link')
         return
       }
-      setStatusMessage(data.message || 'Reset code sent if email exists.')
-      setResetStep('confirm')
+      setStatusMessage(
+        data.message ||
+          'If an account exists for that email, a reset link has been sent.'
+      )
     } catch (_) {
-      setErrorMessage('Unable to send reset code right now')
+      setErrorMessage('Unable to send reset link right now')
     } finally {
-      setOtpLoading(false)
+      setResetLoading(false)
     }
   }
 
-  const handleResetPassword = async () => {
-    if (!email.trim() || !resetCode.trim() || !newPassword) {
-      setErrorMessage('Email, code, and new password are required')
-      return
-    }
-    setOtpLoading(true)
-    setErrorMessage('')
-    setStatusMessage('')
-    try {
-      const { ok, data } = await postAuthJson('/reset-password', {
-        email: email.trim(),
-        code: resetCode.trim(),
-        newPassword,
-      })
-      if (!ok) {
-        setErrorMessage(data.message || 'Password reset failed')
-        return
-      }
-      setStatusMessage('Password reset successful. Please sign in.')
-      setShowForgotPassword(false)
-      setResetStep('request')
-      setResetCode('')
-      setNewPassword('')
-      setPassword('')
-    } catch (_) {
-      setErrorMessage('Unable to reset password right now')
-    } finally {
-      setOtpLoading(false)
-    }
-  }
-
+  // Normalize Redux error/status text
   const reduxMessage =
     typeof authState?.message === 'string'
       ? authState?.message
       : authState?.message?.message
 
   const displayError = errorMessage || (authState?.isError ? reduxMessage : '')
-  const displayStatus = !displayError ? (statusMessage || reduxMessage || '') : ''
+  const displayStatus = !displayError ? statusMessage || reduxMessage || '' : ''
+  const isSubmittingAuth = Boolean(authState?.isLoading)
 
   const headingText = showForgotPassword
     ? 'Reset Password'
-    : showVerifyOtp
-      ? 'Verify Email'
-      : isLoginMethod
-        ? 'Sign In'
-        : 'Sign Up'
+    : isLoginMethod
+      ? 'Sign In'
+      : 'Sign Up'
 
   return (
     <UserLayout>
       <div className={styles.container}>
         <div className={styles.cardContainer}>
+          {/* Left column: active auth form */}
           <div className={styles.cardContainer__left}>
             <p className={styles.cardleft__heading}>{headingText}</p>
 
-            {/* Error / Feedback display area */}
+            {/* Error or confirmation banner */}
             <p
               style={{
                 color: displayError ? 'red' : 'green',
@@ -338,10 +254,7 @@ function LoginComponent() {
               onSubmit={(e) => {
                 e.preventDefault()
                 if (showForgotPassword) {
-                  if (resetStep === 'request') handleSendResetCode()
-                  else handleResetPassword()
-                } else if (showVerifyOtp) {
-                  handleVerifyEmailOtp()
+                  handleSendResetLink()
                 } else if (isLoginMethod) {
                   handleLogin()
                 } else {
@@ -363,47 +276,21 @@ function LoginComponent() {
                     placeholder="Account Email"
                   />
 
-                  {resetStep === 'confirm' && (
-                    <>
-                      <input
-                        value={resetCode}
-                        onChange={(e) => setResetCode(e.target.value)}
-                        className={styles.inputField}
-                        type="text"
-                        inputMode="numeric"
-                        autoComplete="one-time-code"
-                        maxLength={6}
-                        placeholder="6-digit Reset Code"
-                      />
-                      <input
-                        value={newPassword}
-                        onChange={(e) => setNewPassword(e.target.value)}
-                        className={styles.inputField}
-                        type="password"
-                        placeholder="New Password"
-                      />
-                    </>
-                  )}
-
                   <button
                     type="submit"
-                    disabled={otpLoading}
+                    disabled={resetLoading}
                     className={styles.buttonWithOutline}
-                    style={{ opacity: otpLoading ? 0.6 : 1 }}
+                    style={{ opacity: resetLoading ? 0.6 : 1 }}
                   >
-                    {otpLoading
-                      ? 'Please wait...'
-                      : resetStep === 'request'
-                        ? 'Send Reset Code'
-                        : 'Confirm New Password'}
+                    {resetLoading ? 'Sending link...' : 'Send Reset Link'}
                   </button>
 
                   <button
                     type="button"
                     onClick={() => {
                       setShowForgotPassword(false)
-                      setResetStep('request')
                       setErrorMessage('')
+                      setStatusMessage('')
                     }}
                     style={{
                       background: 'none',
@@ -415,71 +302,12 @@ function LoginComponent() {
                     Back to Sign In
                   </button>
                 </>
-              ) : showVerifyOtp ? (
-                <>
-                  <input
-                    value={email}
-                    onChange={(e) => {
-                      setEmail(e.target.value)
-                      if (errorMessage) setErrorMessage('')
-                    }}
-                    className={styles.inputField}
-                    type="email"
-                    placeholder="Email"
-                  />
-                  <input
-                    value={verifyCode}
-                    onChange={(e) => setVerifyCode(e.target.value)}
-                    className={styles.inputField}
-                    type="text"
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    maxLength={6}
-                    placeholder="Enter 6-digit Verification Code"
-                  />
-                  <button
-                    type="submit"
-                    disabled={otpLoading}
-                    className={styles.buttonWithOutline}
-                    style={{ opacity: otpLoading ? 0.6 : 1 }}
-                  >
-                    {otpLoading ? 'Verifying...' : 'Verify Email'}
-                  </button>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '10px' }}>
-                    <button
-                      type="button"
-                      disabled={otpLoading}
-                      onClick={handleResendOtp}
-                      style={{
-                        background: 'none',
-                        border: 'none',
-                        color: '#0a66c2',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      Resend Code
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowVerifyOtp(false)
-                        setIsLoginMethod(true)
-                      }}
-                      style={{
-                        background: 'none',
-                        border: 'none',
-                        color: '#555',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      Skip to Sign In
-                    </button>
-                  </div>
-                </>
               ) : (
                 <>
+                  {/* Extra fields only shown during Sign Up */}
                   {!isLoginMethod && (
                     <>
+                      {/* Role switcher: Student vs Recruiter */}
                       <div style={{ display: 'flex', gap: '10px', marginBottom: '4px' }}>
                         <button
                           type="button"
@@ -538,6 +366,7 @@ function LoginComponent() {
                         />
                       </div>
 
+                      {/* Company name is required only for recruiters */}
                       {role === 'recruiter' && (
                         <input
                           value={companyName}
@@ -553,6 +382,7 @@ function LoginComponent() {
                     </>
                   )}
 
+                  {/* Shared email & password fields */}
                   <input
                     value={email}
                     onChange={(e) => {
@@ -576,18 +406,24 @@ function LoginComponent() {
 
                   <button
                     type="submit"
+                    disabled={isSubmittingAuth}
                     className={styles.buttonWithOutline}
+                    style={{ opacity: isSubmittingAuth ? 0.65 : 1 }}
                   >
-                    {isLoginMethod ? 'Sign In' : 'Sign Up'}
+                    {isSubmittingAuth
+                      ? 'Please wait...'
+                      : isLoginMethod
+                        ? 'Sign In'
+                        : 'Sign Up'}
                   </button>
 
+                  {/* Link to open the forgot-password flow */}
                   {isLoginMethod && (
-                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: '10px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'flex-start' }}>
                       <button
                         type="button"
                         onClick={() => {
                           setShowForgotPassword(true)
-                          setResetStep('request')
                           setErrorMessage('')
                           setStatusMessage('')
                         }}
@@ -601,23 +437,6 @@ function LoginComponent() {
                       >
                         Forgot password?
                       </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowVerifyOtp(true)
-                          setErrorMessage('')
-                          setStatusMessage('')
-                        }}
-                        style={{
-                          background: 'none',
-                          border: 'none',
-                          color: '#555',
-                          cursor: 'pointer',
-                        }}
-                      >
-                        Verify email
-                      </button>
                     </div>
                   )}
                 </>
@@ -625,6 +444,7 @@ function LoginComponent() {
             </form>
           </div>
 
+          {/* Right column: switch between Sign In and Sign Up */}
           <div className={styles.cardContainer__right}>
             <div>
               {isLoginMethod ? (
@@ -636,7 +456,6 @@ function LoginComponent() {
               <button
                 type="button"
                 onClick={() => {
-                  setShowVerifyOtp(false)
                   setShowForgotPassword(false)
                   setIsLoginMethod(!isLoginMethod)
                 }}

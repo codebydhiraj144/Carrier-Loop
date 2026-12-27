@@ -1,3 +1,4 @@
+/* Centered wrapper for the Notifications page */
 .container {
   max-width: 900px;
   width: 100%;
@@ -6,6 +7,7 @@
   box-sizing: border-box;
 }
 
+/* Top banner with title, unread count, and "Mark all as read" button */
 .header {
   display: flex;
   justify-content: space-between;
@@ -43,6 +45,7 @@
   color: #64748b;
 }
 
+/* Right-side group for unread pill and bulk-read button */
 .headerRight {
   display: flex;
   align-items: center;
@@ -70,6 +73,7 @@
   cursor: pointer;
 }
 
+/* Filter tab row: All / Unread / Read */
 .filterRow {
   display: flex;
   gap: 0.5rem;
@@ -88,12 +92,14 @@
   cursor: pointer;
 }
 
+/* Active filter tab highlight */
 .filterBtnActive {
   background: #0a66c2;
   border-color: #0a66c2;
   color: #ffffff;
 }
 
+/* Vertical stack of notification cards */
 .list {
   display: flex;
   flex-direction: column;
@@ -112,6 +118,7 @@
   box-sizing: border-box;
 }
 
+/* Soft blue tint for unread notifications */
 .unreadCard {
   background: #eff6ff;
   border-color: #bfdbfe;
@@ -155,6 +162,7 @@
   overflow-wrap: anywhere;
 }
 
+/* Fallback box for loading or empty tabs */
 .emptyCard {
   margin-top: 1.1rem;
   padding: 1.8rem;
@@ -166,6 +174,7 @@
   box-sizing: border-box;
 }
 
+/* Mobile adjustments: tighter spacing and prevent horizontal overflow */
 @media screen and (max-width: 768px) {
   .container {
     margin: 1rem auto;

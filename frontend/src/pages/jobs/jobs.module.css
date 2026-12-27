@@ -1,3 +1,4 @@
+/* Centered page container for the jobs board */
 .container {
   max-width: 1180px;
   width: 100%;
@@ -6,6 +7,7 @@
   box-sizing: border-box;
 }
 
+/* Top banner with title, role badge, and open-job counter */
 .header {
   display: flex;
   justify-content: space-between;
@@ -53,6 +55,7 @@
   border: 1px solid #dbeafe;
 }
 
+/* Search box + job-type / Saved / Applied filter pills */
 .filterBar {
   display: flex;
   justify-content: space-between;
@@ -107,10 +110,12 @@
   margin-top: 1rem;
 }
 
+/* Full-width list when no job is selected */
 .listOnly {
   display: block;
 }
 
+/* Split view when a job is selected: compact list on left, details on right */
 .hasDetail {
   display: grid;
   grid-template-columns: minmax(320px, 430px) minmax(0, 1fr);
@@ -118,7 +123,7 @@
   align-items: start;
 }
 
-/* LinkedIn-style compact feed card */
+/* Compact job list card */
 .feedCard {
   background: #ffffff;
   border: 1px solid #e2e8f0;
@@ -149,6 +154,7 @@
   background: #f0f7ff;
 }
 
+/* Company initials square in list rows */
 .companyBadgeSm {
   width: 44px;
   height: 44px;
@@ -250,7 +256,7 @@
   color: #0f172a;
 }
 
-/* Detail panel */
+/* Sticky right-hand job details pane */
 .detailPanel {
   position: sticky;
   top: 1.25rem;
@@ -421,6 +427,7 @@
   text-transform: capitalize;
 }
 
+/* Primary Apply & Save buttons */
 .applyBtn {
   padding: 9px 18px;
   border-radius: 999px;
@@ -465,7 +472,7 @@
   white-space: nowrap;
 }
 
-/* My Applications */
+/* Submitted applications tracker below the board */
 .applicationsSection {
   margin-top: 1.5rem;
   padding: 1.15rem;
@@ -567,7 +574,7 @@
   color: #64748b;
 }
 
-/* Modal */
+/* Apply modal overlay and dialog */
 .modalBackdrop {
   position: fixed;
   inset: 0;
@@ -663,6 +670,7 @@
   cursor: pointer;
 }
 
+/* Mobile/tablet: hide the job list while viewing a job's details so it gets full width */
 @media screen and (max-width: 900px) {
   .container {
     margin: 1rem auto;

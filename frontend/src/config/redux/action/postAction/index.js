@@ -1,9 +1,25 @@
 import { createAsyncThunk } from "@reduxjs/toolkit";
 import { clientServer } from "@/config";
 
-const getToken = () =>
-  typeof window !== "undefined" ? localStorage.getItem("token") || "" : "";
+// Normalize Axios/network errors so reducers can inspect `status` and `code` (e.g. EMAIL_NOT_VERIFIED)
+const normalizeError = (err, fallbackMessage = "Something went wrong") => {
+  const status = err?.response?.status ?? err?.status;
+  const data = err?.response?.data;
 
+  if (typeof data === "string") {
+    return { status, message: data };
+  }
+  if (data && typeof data === "object") {
+    return {
+      status,
+      ...data,
+      message: data.message || err?.message || fallbackMessage,
+    };
+  }
+  return { status, message: err?.message || fallbackMessage };
+};
+
+// Fetch public/feed posts for the main CareerLoop timeline
 export const getAllposts = createAsyncThunk(
   "post/getAllposts",
   async (_, thunkAPI) => {
@@ -11,25 +27,20 @@ export const getAllposts = createAsyncThunk(
       const response = await clientServer.get("/posts");
       return response.data;
     } catch (e) {
-      return thunkAPI.rejectWithValue(
-        e.response?.data?.message || e.message || "Something went wrong"
-      );
+      return thunkAPI.rejectWithValue(normalizeError(e));
     }
   }
 );
 
+// Upload a new post as multipart FormData, normalizing single-file and multi-file inputs
 export const createPost = createAsyncThunk(
   "post/createPost",
   async (post = {}, thunkAPI) => {
     const { files, file, body } = post;
 
     try {
-      const token = getToken();
       const formData = new FormData();
       formData.append("body", body ?? "");
-      if (token) {
-        formData.append("token", token);
-      }
 
       const fileList =
         Array.isArray(files) && files.length > 0
@@ -49,24 +60,49 @@ export const createPost = createAsyncThunk(
       if (response.status === 200 || response.status === 201) {
         return response.data;
       }
-      return thunkAPI.rejectWithValue("Something went wrong");
+      return thunkAPI.rejectWithValue({
+        status: response.status,
+        message: "Something went wrong",
+      });
     } catch (e) {
-      return thunkAPI.rejectWithValue(
-        e.response?.data?.message || e.message || "Something went wrong"
-      );
+      return thunkAPI.rejectWithValue(normalizeError(e));
     }
   }
 );
 
+// Update post text; sends both post_id and postId for backend route compatibility
+export const updatePost = createAsyncThunk(
+  "post/updatePost",
+  async (postData, thunkAPI) => {
+    try {
+      const postId = postData?.post_id || postData?.postId;
+      const body = postData?.body ?? "";
+
+      const response = await clientServer.put("/update_post", {
+        post_id: postId,
+        postId,
+        body,
+      });
+
+      return thunkAPI.fulfillWithValue({
+        ...response.data,
+        post_id: postId,
+        body,
+      });
+    } catch (e) {
+      return thunkAPI.rejectWithValue(normalizeError(e));
+    }
+  }
+);
+
+// Axios DELETE requires payloads under `data` to pass identifiers in the request body
 export const deletePost = createAsyncThunk(
   "post/deletePost",
   async (postData, thunkAPI) => {
     try {
-      const token = getToken();
       const postId = postData?.post_id || postData?.postId;
       const response = await clientServer.delete("/delete_post", {
         data: {
-          token,
           post_id: postId,
           postId,
         },
@@ -76,21 +112,18 @@ export const deletePost = createAsyncThunk(
         post_id: postId,
       });
     } catch (e) {
-      return thunkAPI.rejectWithValue(
-        e.response?.data?.message || e.message || "Something went wrong"
-      );
+      return thunkAPI.rejectWithValue(normalizeError(e));
     }
   }
 );
 
+// Toggle/increment reaction count on a post; reducer reconciles the updated state
 export const incrementLikes = createAsyncThunk(
   "post/incrementLike",
   async (post, thunkAPI) => {
     try {
-      const token = getToken();
       const postId = post?.post_id || post?.postId;
       const response = await clientServer.post("/increment_post_like", {
-        token,
         post_id: postId,
         postId,
       });
@@ -99,13 +132,12 @@ export const incrementLikes = createAsyncThunk(
         post_id: postId,
       });
     } catch (e) {
-      return thunkAPI.rejectWithValue(
-        e.response?.data?.message || e.message || "Something went wrong"
-      );
+      return thunkAPI.rejectWithValue(normalizeError(e));
     }
   }
 );
 
+// Fetch comments for a post and attach post_id so the reducer keys threads properly
 export const getAllComments = createAsyncThunk(
   "post/getAllComments",
   async (postData, thunkAPI) => {
@@ -122,20 +154,17 @@ export const getAllComments = createAsyncThunk(
         post_id: postId,
       });
     } catch (e) {
-      return thunkAPI.rejectWithValue(
-        e.response?.data?.message || e.message || "Something went wrong"
-      );
+      return thunkAPI.rejectWithValue(normalizeError(e));
     }
   }
 );
 
+// Create a top-level comment or nested reply when parentCommentId is provided
 export const postComment = createAsyncThunk(
   "post/postComment",
   async ({ post_id, commentBody, parentCommentId = null }, thunkAPI) => {
     try {
-      const token = getToken();
       const response = await clientServer.post("/comment", {
-        token,
         post_id,
         postId: post_id,
         commentBody,
@@ -144,9 +173,25 @@ export const postComment = createAsyncThunk(
       });
       return response.data;
     } catch (e) {
-      return thunkAPI.rejectWithValue(
-        e.response?.data?.message || e.message || "Something went wrong"
-      );
+      return thunkAPI.rejectWithValue(normalizeError(e));
+    }
+  }
+);
+
+// Repost/share an existing post (gated by email verification on the backend)
+export const sharePost = createAsyncThunk(
+  "post/sharePost",
+  async ({ post_id, postId, body = "" } = {}, thunkAPI) => {
+    try {
+      const targetId = post_id || postId;
+      const response = await clientServer.post("/share_post", {
+        post_id: targetId,
+        postId: targetId,
+        body,
+      });
+      return response.data;
+    } catch (e) {
+      return thunkAPI.rejectWithValue(normalizeError(e));
     }
   }
 );

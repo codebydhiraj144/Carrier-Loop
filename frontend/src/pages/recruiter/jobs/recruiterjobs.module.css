@@ -1,9 +1,11 @@
+/* Centered wrapper for the recruiter dashboard */
 .container {
   max-width: 1040px;
   margin: 2rem auto;
   padding: 0 1.5rem 3rem;
 }
 
+/* Top banner with title, role badge, and primary CTA */
 .header {
   display: flex;
   justify-content: space-between;
@@ -57,6 +59,7 @@
   background: #004182;
 }
 
+/* Vertical stack of posted job cards */
 .jobList {
   display: flex;
   flex-direction: column;
@@ -87,6 +90,7 @@
   min-width: 260px;
 }
 
+/* Company initials square */
 .companyBadge {
   width: 48px;
   height: 48px;
@@ -147,6 +151,7 @@
   color: #475569;
 }
 
+/* Job-level action buttons (e.g., View Applicants, Delete) */
 .actions {
   display: flex;
   gap: 0.5rem;
@@ -184,6 +189,7 @@
   background: #fee2e2;
 }
 
+/* Expandable applicants list inside a job card */
 .applicantsSection {
   margin-top: 1.1rem;
   padding-top: 1rem;
@@ -210,6 +216,7 @@
   transition: background 0.15s ease, border-color 0.15s ease;
 }
 
+/* Highlight applicants the recruiter hasn't reviewed yet */
 .unreadCard {
   background: #f0f7ff;
   border-color: #93c5fd;
@@ -245,6 +252,7 @@
   color: #64748b;
 }
 
+/* Read-receipt status pills */
 .unreadBadge {
   padding: 2px 8px;
   border-radius: 999px;
@@ -303,6 +311,7 @@
   color: #64748b;
 }
 
+/* Empty state when no jobs are posted yet */
 .emptyCard {
   margin-top: 1.35rem;
   padding: 2rem;

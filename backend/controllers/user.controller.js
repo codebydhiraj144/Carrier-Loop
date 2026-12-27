@@ -1,6 +1,8 @@
+import mongoose from "mongoose";
 import Profile from "../models/profile.model.js";
 import User from "../models/user.model.js";
 import ConnectionRequest from "../models/connections.model.js";
+import Application from "../models/application.model.js";
 import { createNotification } from "../utils/createNotification.js";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
@@ -8,21 +10,18 @@ import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import PDFDocument from "pdfkit";
-import nodemailer from "nodemailer"; // npm install nodemailer
-import { OAuth2Client } from "google-auth-library"; // npm install google-auth-library
+import nodemailer from "nodemailer";
+import { OAuth2Client } from "google-auth-library";
 
-// Brute-force login protection & OTP settings
 const MAX_LOGIN_ATTEMPTS = 5;
 const LOCK_TIME_MS = 15 * 60 * 1000;
-const OTP_EXPIRY_MS = 15 * 60 * 1000; // 15 minutes
+const RESET_LINK_EXPIRY_MS = 15 * 60 * 1000;
+const VERIFY_LINK_EXPIRY_MS = 24 * 60 * 60 * 1000;
 const UPLOADS_DIR = path.resolve(process.cwd(), "uploads");
-const isEmailVerificationRequired = () =>
-  process.env.EMAIL_VERIFICATION_REQUIRED !== "false";
 
-// Google OAuth client for verifying ID tokens on the server
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 
-// Allowlist of user fields that can be updated via updateUserProfile
+// Prevent mass assignment on user profile updates
 const ALLOWED_USER_UPDATE_FIELDS = [
   "name",
   "email",
@@ -32,7 +31,24 @@ const ALLOWED_USER_UPDATE_FIELDS = [
   "coverPicture",
 ];
 
-// Create a reusable SMTP transporter from environment variables
+const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// Convert JWT_EXPIRES_IN (e.g. "7d", "30d", "90d", "12h") into ms so cookie maxAge stays in sync
+const parseExpiresInToMs = (value, fallbackMs = 7 * 24 * 60 * 60 * 1000) => {
+  if (typeof value === "number" && Number.isFinite(value)) return value * 1000;
+  const raw = String(value || "").trim().toLowerCase();
+  const match = raw.match(/^(\d+)\s*(s|m|h|d)$/);
+  if (!match) return fallbackMs;
+  const amount = Number(match[1]);
+  const unitMap = {
+    s: 1000,
+    m: 60 * 1000,
+    h: 60 * 60 * 1000,
+    d: 24 * 60 * 60 * 1000,
+  };
+  return amount * unitMap[match[2]];
+};
+
 const createMailTransporter = () =>
   nodemailer.createTransport({
     host: process.env.SMTP_HOST?.trim(),
@@ -44,41 +60,89 @@ const createMailTransporter = () =>
     },
   });
 
-// Generate a 6-digit numeric OTP and its SHA-256 hash for safe DB storage
-const generateOtpPair = () => {
-  const code = String(crypto.randomInt(100000, 999999));
-  const hash = crypto.createHash("sha256").update(code).digest("hex");
-  return { code, hash };
-};
+const hashToken = (token) =>
+  crypto.createHash("sha256").update(String(token).trim()).digest("hex");
 
-const hashOtp = (code) =>
-  crypto.createHash("sha256").update(String(code).trim()).digest("hex");
+const getFrontendBaseUrl = () =>
+  String(
+    process.env.FRONTEND_URL || process.env.CLIENT_URL || "http://localhost:3000"
+  ).replace(/\/+$/, "");
 
-// Send an email verification or password-reset OTP
-const sendOtpEmail = async ({ to, subject, heading, code }) => {
+const buildResetUrl = (rawToken) =>
+  `${getFrontendBaseUrl()}/reset-password?token=${encodeURIComponent(rawToken)}`;
+
+const buildVerifyEmailUrl = (rawToken) =>
+  `${getFrontendBaseUrl()}/verify-email?token=${encodeURIComponent(rawToken)}`;
+
+const sendPasswordResetLinkEmail = async ({ to, resetUrl }) => {
   const transporter = createMailTransporter();
   const info = await transporter.sendMail({
     from: process.env.MAIL_FROM || process.env.SMTP_USER,
     to,
-    subject,
-    text: `${heading}\n\nYour verification code is: ${code}\nThis code expires in 15 minutes.`,
+    subject: "Reset your CareerLoop password",
+    text: `Click the link below to reset your password (expires in 15 minutes):\n\n${resetUrl}\n\nIf you did not request this, ignore this email.`,
     html: `
       <div style="font-family: Arial, sans-serif; line-height: 1.5;">
-        <h2>${heading}</h2>
-        <p>Your CareerLoop verification code is:</p>
-        <p style="font-size: 24px; font-weight: bold; letter-spacing: 4px;">${code}</p>
-        <p>This code expires in 15 minutes. If you did not request this, ignore this email.</p>
+        <h2>Reset your CareerLoop password</h2>
+        <p>Click the button below to set a new password. This link expires in 15 minutes.</p>
+        <p style="margin: 20px 0;">
+          <a href="${resetUrl}" style="background:#0a66c2;color:#fff;padding:10px 18px;border-radius:6px;text-decoration:none;font-weight:600;">
+            Reset Password
+          </a>
+        </p>
+        <p style="font-size: 12px; color: #64748b;">Or copy this link: ${resetUrl}</p>
       </div>
     `,
   });
 
   const previewUrl = nodemailer.getTestMessageUrl(info);
   if (previewUrl) {
-    console.log("OTP preview URL:", previewUrl);
+    console.log("Password reset preview URL:", previewUrl);
   }
 };
 
-// Sign a short/medium-lived JWT containing user id, role, and tokenVersion for revocation
+const sendVerificationLinkEmail = async ({ to, name, verifyUrl }) => {
+  const transporter = createMailTransporter();
+  const info = await transporter.sendMail({
+    from: process.env.MAIL_FROM || process.env.SMTP_USER,
+    to,
+    subject: "Verify your CareerLoop email address",
+    text: `Hi ${name || "there"},\n\nVerify your CareerLoop email (expires in 24 hours):\n\n${verifyUrl}\n\nYou can browse right away; verification unlocks job applications and postings.`,
+    html: `
+      <div style="font-family: Arial, sans-serif; line-height: 1.5;">
+        <h2>Verify your CareerLoop email</h2>
+        <p>Hi ${name || "there"}, click below to verify your email address (expires in 24 hours).</p>
+        <p style="margin: 20px 0;">
+          <a href="${verifyUrl}" style="background:#0a66c2;color:#fff;padding:10px 18px;border-radius:6px;text-decoration:none;font-weight:600;">
+            Verify Email
+          </a>
+        </p>
+        <p style="font-size: 12px; color: #64748b;">Or copy this link: ${verifyUrl}</p>
+      </div>
+    `,
+  });
+
+  const previewUrl = nodemailer.getTestMessageUrl(info);
+  if (previewUrl) {
+    console.log("Email verification preview URL:", previewUrl);
+  }
+};
+
+const issueEmailVerification = async (user) => {
+  const rawToken = crypto.randomBytes(32).toString("hex");
+  user.emailVerificationToken = hashToken(rawToken);
+  user.emailVerificationExpires = new Date(Date.now() + VERIFY_LINK_EXPIRY_MS);
+  await user.save();
+
+  const verifyUrl = buildVerifyEmailUrl(rawToken);
+  await sendVerificationLinkEmail({
+    to: user.email,
+    name: user.name,
+    verifyUrl,
+  });
+};
+
+// tokenVersion lets logout and password resets invalidate existing JWTs
 const signToken = (user) =>
   jwt.sign(
     { id: user._id, role: user.role, tokenVersion: user.tokenVersion ?? 0 },
@@ -86,23 +150,21 @@ const signToken = (user) =>
     { expiresIn: process.env.JWT_EXPIRES_IN || "7d" }
   );
 
-// Build cookie options compatible with both same-site and cross-site deployments
 const getCookieOptions = () => {
   const isCrossSite = process.env.COOKIE_SAME_SITE === "none";
+  const maxAge = parseExpiresInToMs(process.env.JWT_EXPIRES_IN);
   return {
     httpOnly: true,
     sameSite: isCrossSite ? "none" : "lax",
     secure: isCrossSite ? true : process.env.NODE_ENV === "production",
-    maxAge: 7 * 24 * 60 * 60 * 1000,
+    maxAge,
   };
 };
 
-// Attach the auth JWT as an httpOnly cookie
 const setAuthCookie = (res, token) => {
   res.cookie("token", token, getCookieOptions());
 };
 
-// Generate a unique username for first-time Google OAuth sign-ups
 const buildUniqueUsername = async (seed) => {
   const base =
     String(seed || "user")
@@ -111,13 +173,18 @@ const buildUniqueUsername = async (seed) => {
       .slice(0, 14) || "user";
 
   let candidate = base;
+  let attempts = 0;
   while (await User.exists({ username: candidate })) {
+    attempts += 1;
     candidate = `${base}${Math.floor(100 + Math.random() * 900)}`;
+    if (attempts > 25) {
+      candidate = `${base}${Date.now().toString().slice(-4)}`;
+      break;
+    }
   }
   return candidate;
 };
 
-// Render a user's profile data into a downloadable PDF in /uploads
 const convertUserDataToPDF = (userData) =>
   new Promise((resolve, reject) => {
     fs.mkdirSync(UPLOADS_DIR, { recursive: true });
@@ -134,8 +201,12 @@ const convertUserDataToPDF = (userData) =>
     doc.pipe(stream);
 
     if (userData.userId?.profilepicture) {
-      const imagePath = path.join(UPLOADS_DIR, userData.userId.profilepicture);
-      if (fs.existsSync(imagePath)) {
+      const safeAvatar = path.basename(String(userData.userId.profilepicture));
+      const imagePath = path.resolve(UPLOADS_DIR, safeAvatar);
+      if (
+        imagePath.startsWith(UPLOADS_DIR + path.sep) &&
+        fs.existsSync(imagePath)
+      ) {
         doc.image(imagePath, { align: "center", width: 100 });
       }
     }
@@ -158,7 +229,6 @@ const convertUserDataToPDF = (userData) =>
     doc.end();
   });
 
-// Register a new user with email/password (verification OTP is gated by EMAIL_VERIFICATION_REQUIRED)
 export const register = async (req, res) => {
   try {
     const { name, email, password, username, role, companyName } = req.body;
@@ -167,22 +237,23 @@ export const register = async (req, res) => {
       return res.status(400).json({ message: "All fields are required" });
     }
 
+    if (String(password).length < 6) {
+      return res
+        .status(400)
+        .json({ message: "Password must be at least 6 characters" });
+    }
+
     const normalizedEmail = String(email).trim().toLowerCase();
     const normalizedUsername = String(username).trim().toLowerCase();
 
-    // Check email and username separately so the client gets an accurate conflict reason
     const existingEmail = await User.findOne({ email: normalizedEmail }).select("_id");
     if (existingEmail) {
-      return res
-        .status(409)
-        .json({ message: "Email is already registered" });
+      return res.status(409).json({ message: "Email is already registered" });
     }
 
     const existingUsername = await User.findOne({ username: normalizedUsername }).select("_id");
     if (existingUsername) {
-      return res
-        .status(409)
-        .json({ message: "Username is already taken" });
+      return res.status(409).json({ message: "Username is already taken" });
     }
 
     const normalizedRole = role === "recruiter" ? "recruiter" : "student";
@@ -192,9 +263,7 @@ export const register = async (req, res) => {
         .json({ message: "Company name is required for recruiters" });
     }
 
-    const hashedPassword = await bcrypt.hash(password, 12);
-    const verificationRequired = isEmailVerificationRequired();
-    const otpPair = verificationRequired ? generateOtpPair() : null;
+    const hashedPassword = await bcrypt.hash(String(password), 12);
 
     const newUser = await User.create({
       name: String(name).trim(),
@@ -203,43 +272,28 @@ export const register = async (req, res) => {
       username: normalizedUsername,
       role: normalizedRole,
       companyName: normalizedRole === "recruiter" ? companyName.trim() : "",
-      isVerified: !verificationRequired,
+      isVerified: false,
       authProvider: "local",
-      emailVerificationToken: otpPair?.hash,
-      emailVerificationExpires: otpPair
-        ? new Date(Date.now() + OTP_EXPIRY_MS)
-        : undefined,
     });
 
     await Profile.create({ userId: newUser._id });
 
-    let emailSent = false;
-    if (verificationRequired && otpPair) {
-      // Send OTP email without failing registration if SMTP isn't configured yet
-      try {
-        await sendOtpEmail({
-          to: normalizedEmail,
-          subject: "Verify your CareerLoop email",
-          heading: "Verify your email address",
-          code: otpPair.code,
-        });
-        emailSent = true;
-      } catch (mailError) {
-        console.error("Verification email send failed:", mailError.message);
-      }
+    let verificationSent = false;
+    try {
+      await issueEmailVerification(newUser);
+      verificationSent = true;
+    } catch (mailError) {
+      console.error("Verification email send failed:", mailError.message);
     }
 
     const token = signToken(newUser);
     setAuthCookie(res, token);
 
     return res.status(201).json({
-      message: !verificationRequired
-        ? "User Created."
-        : emailSent
-          ? "User Created. Verification code sent to email."
-          : "User Created. Verification email could not be sent right now.",
-      verificationRequired,
-      emailSent,
+      message: verificationSent
+        ? "User created. Check your inbox to verify your email."
+        : "User created. You can resend the verification email from your dashboard.",
+      verificationSent,
       token,
       role: newUser.role,
       user: {
@@ -249,7 +303,8 @@ export const register = async (req, res) => {
         email: newUser.email,
         role: newUser.role,
         companyName: newUser.companyName,
-        isVerified: newUser.isVerified,
+        profilepicture: newUser.profilepicture || "default.jpg",
+        isVerified: Boolean(newUser.isVerified),
       },
     });
   } catch (error) {
@@ -261,80 +316,52 @@ export const register = async (req, res) => {
       if (dupField === "username") {
         return res.status(409).json({ message: "Username is already taken" });
       }
-      return res
-        .status(409)
-        .json({ message: "Email or username already exists" });
+      return res.status(409).json({ message: "Email or username already exists" });
     }
     return res.status(500).json({ message: error.message });
   }
 };
 
-// Send or resend a 6-digit email verification code
-export const sendVerificationCode = async (req, res) => {
+export const sendVerificationEmail = async (req, res) => {
   try {
-    const emailInput = req.body?.email || req.user?.email;
-    if (!emailInput) {
-      return res.status(400).json({ message: "Email is required" });
-    }
-
-    const normalizedEmail = String(emailInput).trim().toLowerCase();
-    const user = await User.findOne({ email: normalizedEmail });
+    const user = await User.findById(req.user._id).select(
+      "+emailVerificationToken +emailVerificationExpires"
+    );
     if (!user) {
       return res.status(404).json({ message: "User not found" });
     }
-
     if (user.isVerified) {
-      return res.json({ message: "Email is already verified" });
+      return res.json({ message: "Email is already verified", isVerified: true });
     }
 
-    const { code, hash } = generateOtpPair();
-    user.emailVerificationToken = hash;
-    user.emailVerificationExpires = new Date(Date.now() + OTP_EXPIRY_MS);
-    await user.save();
-
-    try {
-      await sendOtpEmail({
-        to: user.email,
-        subject: "CareerLoop Email Verification Code",
-        heading: "Verify your email address",
-        code,
-      });
-    } catch (mailError) {
-      console.error("Verification email send failed:", mailError.message);
-      return res
-        .status(502)
-        .json({ message: "Failed to send verification email" });
-    }
-
-    return res.json({ message: "Verification code sent to your email" });
+    await issueEmailVerification(user);
+    return res.json({
+      message: "Verification link sent. Check your inbox or spam folder.",
+      isVerified: false,
+    });
   } catch (error) {
-    return res.status(500).json({ message: error.message });
+    console.error("sendVerificationEmail error:", error.message);
+    return res.status(500).json({ message: "Failed to send verification email" });
   }
 };
 
-// Verify a user's email using the 6-digit code
-export const verifyEmailCode = async (req, res) => {
+export const verifyEmail = async (req, res) => {
   try {
-    const { email, code } = req.body;
-    if (!email || !code) {
-      return res.status(400).json({ message: "Email and code are required" });
+    const rawToken = req.body?.token || req.query?.token;
+    if (!rawToken) {
+      return res.status(400).json({ message: "Verification token is required" });
     }
 
-    const normalizedEmail = String(email).trim().toLowerCase();
-    const user = await User.findOne({ email: normalizedEmail }).select(
-      "+emailVerificationToken +emailVerificationExpires"
-    );
+    const hashedToken = hashToken(rawToken);
+    const user = await User.findOne({
+      emailVerificationToken: hashedToken,
+      emailVerificationExpires: { $gt: new Date() },
+    }).select("+emailVerificationToken +emailVerificationExpires");
 
-    if (!user || !user.emailVerificationToken || !user.emailVerificationExpires) {
-      return res.status(400).json({ message: "No active verification code found" });
-    }
-
-    if (user.emailVerificationExpires.getTime() < Date.now()) {
-      return res.status(400).json({ message: "Verification code has expired" });
-    }
-
-    if (hashOtp(code) !== user.emailVerificationToken) {
-      return res.status(400).json({ message: "Invalid verification code" });
+    if (!user) {
+      return res
+        .status(400)
+        .json({ message: "Invalid or expired verification link" });
     }
 
     user.isVerified = true;
@@ -342,13 +369,25 @@ export const verifyEmailCode = async (req, res) => {
     user.emailVerificationExpires = undefined;
     await user.save();
 
-    return res.json({ message: "Email verified successfully", isVerified: true });
+    return res.json({
+      message: "Email verified successfully.",
+      user: {
+        _id: user._id,
+        name: user.name,
+        username: user.username,
+        email: user.email,
+        role: user.role || "student",
+        companyName: user.companyName || "",
+        profilepicture: user.profilepicture || "default.jpg",
+        isVerified: true,
+      },
+    });
   } catch (error) {
     return res.status(500).json({ message: error.message });
   }
 };
 
-// Send a 6-digit password reset code (generic response prevents email enumeration)
+// Always return a generic response so attackers cannot enumerate registered emails
 export const forgotPassword = async (req, res) => {
   try {
     const { email } = req.body;
@@ -359,40 +398,35 @@ export const forgotPassword = async (req, res) => {
     const normalizedEmail = String(email).trim().toLowerCase();
     const user = await User.findOne({ email: normalizedEmail });
 
-    if (user) {
-      const { code, hash } = generateOtpPair();
-      user.passwordResetToken = hash;
-      user.passwordResetExpires = new Date(Date.now() + OTP_EXPIRY_MS);
+    if (user && user.active !== false) {
+      const rawToken = crypto.randomBytes(32).toString("hex");
+      user.passwordResetToken = hashToken(rawToken);
+      user.passwordResetExpires = new Date(Date.now() + RESET_LINK_EXPIRY_MS);
       await user.save();
 
+      const resetUrl = buildResetUrl(rawToken);
       try {
-        await sendOtpEmail({
-          to: user.email,
-          subject: "Reset your CareerLoop password",
-          heading: "Password reset code",
-          code,
-        });
+        await sendPasswordResetLinkEmail({ to: user.email, resetUrl });
       } catch (mailError) {
         console.error("Password reset email send failed:", mailError.message);
       }
     }
 
     return res.json({
-      message: "If an account exists for that email, a reset code has been sent.",
+      message: "If an account exists for that email, a reset link has been sent.",
     });
   } catch (error) {
     return res.status(500).json({ message: error.message });
   }
 };
 
-// Reset password using email, 6-digit code, and new password; revoke old sessions
 export const resetPassword = async (req, res) => {
   try {
-    const { email, code, newPassword } = req.body;
-    if (!email || !code || !newPassword) {
+    const { token, newPassword } = req.body;
+    if (!token || !newPassword) {
       return res
         .status(400)
-        .json({ message: "Email, code, and new password are required" });
+        .json({ message: "Reset token and new password are required" });
     }
 
     if (String(newPassword).length < 6) {
@@ -401,21 +435,14 @@ export const resetPassword = async (req, res) => {
         .json({ message: "Password must be at least 6 characters" });
     }
 
-    const normalizedEmail = String(email).trim().toLowerCase();
-    const user = await User.findOne({ email: normalizedEmail }).select(
-      "+password +passwordResetToken +passwordResetExpires"
-    );
+    const hashedToken = hashToken(token);
+    const user = await User.findOne({
+      passwordResetToken: hashedToken,
+      passwordResetExpires: { $gt: new Date() },
+    }).select("+password +passwordResetToken +passwordResetExpires");
 
-    if (!user || !user.passwordResetToken || !user.passwordResetExpires) {
-      return res.status(400).json({ message: "Invalid or expired reset code" });
-    }
-
-    if (user.passwordResetExpires.getTime() < Date.now()) {
-      return res.status(400).json({ message: "Reset code has expired" });
-    }
-
-    if (hashOtp(code) !== user.passwordResetToken) {
-      return res.status(400).json({ message: "Invalid reset code" });
+    if (!user) {
+      return res.status(400).json({ message: "Invalid or expired reset link" });
     }
 
     user.password = await bcrypt.hash(String(newPassword), 12);
@@ -423,7 +450,7 @@ export const resetPassword = async (req, res) => {
     user.passwordResetExpires = undefined;
     user.loginAttempts = 0;
     user.lockUntil = null;
-    user.tokenVersion = (user.tokenVersion ?? 0) + 1; // Invalidate existing JWTs
+    user.tokenVersion = (user.tokenVersion ?? 0) + 1;
     await user.save();
 
     const { maxAge, ...clearOptions } = getCookieOptions();
@@ -435,7 +462,6 @@ export const resetPassword = async (req, res) => {
   }
 };
 
-// Authenticate with email/password, enforcing account lockout after repeated failures
 export const login = async (req, res) => {
   try {
     const { email, password } = req.body;
@@ -460,7 +486,13 @@ export const login = async (req, res) => {
         .json({ message: `Account locked. Try again in ${mins} min.` });
     }
 
-    const isMatch = await bcrypt.compare(password, user.password);
+    if (!user.password) {
+      return res
+        .status(400)
+        .json({ message: "Please sign in with Google or reset your password." });
+    }
+
+    const isMatch = await bcrypt.compare(String(password), user.password);
     if (!isMatch) {
       const nextAttempts = (user.loginAttempts || 0) + 1;
       const updates = { loginAttempts: nextAttempts };
@@ -501,22 +533,20 @@ export const login = async (req, res) => {
   }
 };
 
-// Verify Google ID token on the backend; require verified email, allow any verified Google account
+// Verify Google ID token server-side and link/create a verified account
 export const googleAuth = async (req, res) => {
   try {
-    const { idToken, role } = req.body;
+    const { idToken, role, companyName } = req.body;
     if (!idToken) {
       return res.status(400).json({ message: "Google ID token is required" });
     }
 
-    // Verify signature, expiration, and audience with Google
     const ticket = await googleClient.verifyIdToken({
       idToken,
       audience: process.env.GOOGLE_CLIENT_ID,
     });
     const payload = ticket.getPayload();
 
-    // Reject unverified emails, but do not block personal/recruiter domains
     if (!payload?.email || payload.email_verified !== true) {
       return res
         .status(403)
@@ -530,7 +560,6 @@ export const googleAuth = async (req, res) => {
       const normalizedRole = role === "recruiter" ? "recruiter" : "student";
       const username = await buildUniqueUsername(normalizedEmail.split("@")[0]);
 
-      // Store an unusable random hash since Google manages sign-in
       const randomSecret = crypto.randomBytes(32).toString("hex");
       const hashedPassword = await bcrypt.hash(randomSecret, 12);
 
@@ -540,7 +569,8 @@ export const googleAuth = async (req, res) => {
         password: hashedPassword,
         username,
         role: normalizedRole,
-        companyName: "",
+        companyName:
+          normalizedRole === "recruiter" ? String(companyName || "").trim() : "",
         isVerified: true,
         authProvider: "google",
         googleId: payload.sub,
@@ -552,7 +582,12 @@ export const googleAuth = async (req, res) => {
         return res.status(403).json({ message: "Account is deactivated" });
       }
       user.isVerified = true;
+      user.emailVerificationToken = undefined;
+      user.emailVerificationExpires = undefined;
       user.googleId = user.googleId || payload.sub;
+      if (user.role === "recruiter" && companyName && !user.companyName) {
+        user.companyName = String(companyName).trim();
+      }
       if (user.authProvider === "local") {
         user.authProvider = "hybrid";
       }
@@ -582,7 +617,6 @@ export const googleAuth = async (req, res) => {
   }
 };
 
-// Revoke existing JWTs via tokenVersion and clear the auth cookie
 export const logout = async (req, res) => {
   try {
     await User.findByIdAndUpdate(req.user._id, { $inc: { tokenVersion: 1 } });
@@ -594,7 +628,6 @@ export const logout = async (req, res) => {
   }
 };
 
-// Update the authenticated user's avatar filename
 export const update_profile_picture = async (req, res) => {
   try {
     if (!req.file) {
@@ -616,7 +649,6 @@ export const update_profile_picture = async (req, res) => {
 
 export const uploadprofilepicture = update_profile_picture;
 
-// Update the authenticated user's cover banner filename
 export const update_cover_picture = async (req, res) => {
   try {
     if (!req.file) {
@@ -636,7 +668,6 @@ export const update_cover_picture = async (req, res) => {
   }
 };
 
-// Update allowlisted account fields while guarding against duplicate email/username
 export const updateUserProfile = async (req, res) => {
   try {
     const safeUpdates = {};
@@ -663,10 +694,14 @@ export const updateUserProfile = async (req, res) => {
         existingUser &&
         existingUser._id.toString() !== req.user._id.toString()
       ) {
-        return res
-          .status(409)
-          .json({ message: "Username or email already in use" });
+        return res.status(409).json({ message: "Username or email already in use" });
       }
+    }
+
+    if (safeUpdates.email && safeUpdates.email !== req.user.email) {
+      safeUpdates.isVerified = false;
+      safeUpdates.emailVerificationToken = undefined;
+      safeUpdates.emailVerificationExpires = undefined;
     }
 
     const updated = await User.findByIdAndUpdate(req.user._id, safeUpdates, {
@@ -677,15 +712,12 @@ export const updateUserProfile = async (req, res) => {
     return res.json({ message: "User updated successfully", user: updated });
   } catch (error) {
     if (error.code === 11000) {
-      return res
-        .status(409)
-        .json({ message: "Username or email already in use" });
+      return res.status(409).json({ message: "Username or email already in use" });
     }
     return res.status(500).json({ message: error.message });
   }
 };
 
-// Fetch the current user's profile (creating one if missing)
 export const getUserAndProfile = async (req, res) => {
   try {
     let userProfile = await Profile.findOne({ userId: req.user._id }).populate(
@@ -707,7 +739,6 @@ export const getUserAndProfile = async (req, res) => {
   }
 };
 
-// Upsert extended profile fields (bio, work history, education, skills)
 export const updateProfileData = async (req, res) => {
   try {
     const { userId, _id, ...newProfileData } = req.body;
@@ -725,7 +756,6 @@ export const updateProfileData = async (req, res) => {
   }
 };
 
-// List all user profiles for directory/network views
 export const getAllUserProfile = async (req, res) => {
   try {
     const profiles = await Profile.find().populate(
@@ -738,20 +768,48 @@ export const getAllUserProfile = async (req, res) => {
   }
 };
 
-// Generate and return the download URL for a user's profile PDF
+// Resume export RBAC: owner, admin, or a recruiter who received an application from targetUserId
 export const downloadProfile = async (req, res) => {
   try {
-    const userId = req.query.id;
-    if (!userId) {
-      return res.status(400).json({ message: "User ID is required" });
+    const targetUserId = String(req.query.id || req.user._id).trim();
+    if (!mongoose.Types.ObjectId.isValid(targetUserId)) {
+      return res.status(400).json({ message: "Valid User ID is required" });
     }
 
-    const userProfile = await Profile.findOne({ userId }).populate(
+    const userProfile = await Profile.findOne({ userId: targetUserId }).populate(
       "userId",
-      "name email username profilepicture coverPicture"
+      "name email username profilepicture coverPicture role"
     );
-    if (!userProfile) {
+    if (!userProfile || !userProfile.userId) {
       return res.status(404).json({ message: "Profile not found" });
+    }
+
+    const targetRole = String(userProfile.userId.role || "").toLowerCase();
+    if (targetRole === "recruiter") {
+      return res
+        .status(403)
+        .json({ message: "Recruiter profiles do not have downloadable resumes" });
+    }
+
+    const viewerId = String(req.user._id);
+    const viewerRole = String(req.user.role || "").toLowerCase();
+    const isOwner = viewerId === String(targetUserId);
+    const isAdmin = viewerRole === "admin";
+
+    let isAuthorizedRecruiter = false;
+    if (!isOwner && !isAdmin && viewerRole === "recruiter") {
+      isAuthorizedRecruiter = Boolean(
+        await Application.exists({
+          applicantId: targetUserId,
+          recruiterId: req.user._id,
+        })
+      );
+    }
+
+    if (!isOwner && !isAdmin && !isAuthorizedRecruiter) {
+      return res
+        .status(403)
+        .json({ message: "Not authorized to download this resume" });
     }
 
     const fileName = await convertUserDataToPDF(userProfile);
@@ -764,12 +822,11 @@ export const downloadProfile = async (req, res) => {
   }
 };
 
-// Send a connection request and notify the recipient
 export const sendConnectionRequest = async (req, res) => {
   try {
     const { connectionId } = req.body;
-    if (!connectionId) {
-      return res.status(400).json({ message: "Connection ID is required" });
+    if (!connectionId || !mongoose.Types.ObjectId.isValid(connectionId)) {
+      return res.status(400).json({ message: "Valid Connection ID is required" });
     }
 
     if (connectionId.toString() === req.user._id.toString()) {
@@ -784,8 +841,10 @@ export const sendConnectionRequest = async (req, res) => {
     }
 
     const existingRequest = await ConnectionRequest.findOne({
-      userId: req.user._id,
-      connectionId: connectionUser._id,
+      $or: [
+        { userId: req.user._id, connectionId: connectionUser._id },
+        { userId: connectionUser._id, connectionId: req.user._id },
+      ],
     });
     if (existingRequest) {
       return res.status(400).json({ message: "Request already sent" });
@@ -811,7 +870,6 @@ export const sendConnectionRequest = async (req, res) => {
   }
 };
 
-// Fetch outgoing connection requests for the current user
 export const getMyConnectionRequests = async (req, res) => {
   try {
     const connections = await ConnectionRequest.find({
@@ -826,7 +884,6 @@ export const getMyConnectionRequests = async (req, res) => {
   }
 };
 
-// Fetch incoming connection requests for the current user
 export const whatAreMyConnections = async (req, res) => {
   try {
     const connections = await ConnectionRequest.find({
@@ -841,10 +898,13 @@ export const whatAreMyConnections = async (req, res) => {
   }
 };
 
-// Accept or decline an incoming connection request and sync both profiles
 export const acceptConnectionRequest = async (req, res) => {
   try {
     const { requestId, action_type } = req.body;
+    if (!requestId || !mongoose.Types.ObjectId.isValid(requestId)) {
+      return res.status(400).json({ message: "Valid request ID is required" });
+    }
+
     const connection = await ConnectionRequest.findById(requestId);
     if (!connection) {
       return res.status(404).json({ message: "Connection not found" });
@@ -879,8 +939,7 @@ export const acceptConnectionRequest = async (req, res) => {
         link: "/my_connections",
       });
     } else {
-      connection.status_accepted = false;
-      await connection.save();
+      await ConnectionRequest.findByIdAndDelete(requestId);
     }
 
     return res.json({ message: "Connection updated successfully" });
@@ -889,7 +948,6 @@ export const acceptConnectionRequest = async (req, res) => {
   }
 };
 
-// Suggest up to 5 unconnected profiles
 export const getSuggestedConnections = async (req, res) => {
   try {
     const currentUserProfile = await Profile.findOne({ userId: req.user._id });
@@ -910,7 +968,6 @@ export const getSuggestedConnections = async (req, res) => {
   }
 };
 
-// Look up a public user profile by case-insensitive username
 export const getUserProfileAndUserBasedUsername = async (req, res) => {
   try {
     const { username } = req.query;
@@ -918,7 +975,7 @@ export const getUserProfileAndUserBasedUsername = async (req, res) => {
       return res.status(400).json({ message: "Username is required" });
     }
 
-    const cleanUsername = username.trim();
+    const cleanUsername = escapeRegex(String(username).trim());
     const user = await User.findOne({
       username: { $regex: new RegExp(`^${cleanUsername}$`, "i") },
     }).select("-password");

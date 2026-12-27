@@ -1,6 +1,8 @@
+import mongoose from "mongoose";
 import Profile from "../models/profile.model.js";
 import ConnectionRequest from "../models/connections.model.js";
 
+// Checks both profile connection lists and accepted requests so messaging guards stay consistent
 export const areUsersConnected = async (userAId, userBId) => {
   if (!userAId || !userBId) return false;
 
@@ -8,6 +10,9 @@ export const areUsersConnected = async (userAId, userBId) => {
   const idB = String(userBId);
 
   if (idA === idB) return false;
+  if (!mongoose.isValidObjectId(idA) || !mongoose.isValidObjectId(idB)) {
+    return false;
+  }
 
   const [profileA, profileB] = await Promise.all([
     Profile.findOne({ userId: idA }).select("connections").lean(),
@@ -26,6 +31,7 @@ export const areUsersConnected = async (userAId, userBId) => {
     return true;
   }
 
+  // Fallback for legacy/partial records where ConnectionRequest is accepted before profile sync
   if (ConnectionRequest) {
     const acceptedReq = await ConnectionRequest.findOne({
       status_accepted: true,

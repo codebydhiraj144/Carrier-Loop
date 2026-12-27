@@ -1,3 +1,4 @@
+/* Main vertical feed wrapper */
 .scrollComponent {
   display: flex;
   flex-direction: column;
@@ -5,6 +6,7 @@
   width: 100%;
 }
 
+/* Post composer card (matches feed card width on desktop) */
 .createPostContainer {
   display: flex;
   padding-inline: 0.8rem;
@@ -17,6 +19,7 @@
   border-radius: 20px;
 }
 
+/* Floating submit button anchored at bottom-right of the composer */
 .uploadButton {
   position: absolute;
   right: 0;
@@ -29,6 +32,7 @@
   cursor: pointer;
 }
 
+/* Circular avatar used in the composer */
 .userprofile {
   border-radius: 50%;
   width: 44px;
@@ -43,6 +47,7 @@
   width: 100%;
 }
 
+/* Floating action button for media triggers */
 .fab {
   background: rgb(8, 50, 130);
   border-radius: 100%;
@@ -57,6 +62,7 @@
   height: 40px;
 }
 
+/* Composer text box */
 .textArea {
   width: 80%;
   height: 70%;
@@ -68,6 +74,7 @@
   outline: none;
 }
 
+/* Stacked list of feed posts */
 .postsContainer {
   display: flex;
   flex-direction: column;
@@ -77,7 +84,7 @@
   gap: 1.5rem;
 }
 
-/* Post Card: exactly matches width of createPostContainer (70%) */
+/* Individual post card: same 70% width as the composer */
 .singleCard {
   width: 70%;
   display: flex;
@@ -86,6 +93,7 @@
   padding-bottom: 1.2rem;
 }
 
+/* Header row holding avatar, name, timestamp, and menu */
 .singleCard__profileContainer {
   display: flex;
   align-items: flex-start;
@@ -93,6 +101,7 @@
   width: 100%;
 }
 
+/* Circular avatar used on each post card */
 .userProfile {
   border-radius: 50%;
   width: 52px;
@@ -103,6 +112,7 @@
   flex-shrink: 0;
 }
 
+/* Single-image post container */
 .singleCard__image {
   width: 100%;
   padding-top: 0.8rem;
@@ -120,11 +130,13 @@
   border-radius: 10px;
   display: block;
 }
+
+/* Row for Like, Comment, and Share buttons */
 .optionsContainer {
   display: flex;
-  width: 65%; /* Constrains the spread so icons are pulled nearer together */
-  margin: 0 auto; /* Centers the whole button row under the image */
-  justify-content: space-between; /* Evenly distributes Like, Comment, and Share */
+  width: 65%; /* Keeps icons grouped closer together */
+  margin: 0 auto; /* Centers the row under the post */
+  justify-content: space-between; /* Spaces Like, Comment, and Share evenly */
   align-items: center;
   padding-block: 0.8rem;
 }
@@ -147,6 +159,8 @@
   margin: 0;
   font-size: 0.9rem;
 }
+
+/* Dark backdrop behind the comments modal */
 .commentsContainer {
   position: fixed;
   top: 0;
@@ -160,6 +174,7 @@
   z-index: 1000;
 }
 
+/* Comments modal dialog box */
 .allCommentsContainer {
   background: #ffffff;
   width: 90%;
@@ -193,6 +208,7 @@
   color: #666;
 }
 
+/* Input + Post button for new comments */
 .commentInputRow {
   display: flex;
   gap: 0.6rem;
@@ -219,6 +235,7 @@
   font-size: 0.85rem;
 }
 
+/* Scrollable list of comments */
 .commentsList {
   display: flex;
   flex-direction: column;
@@ -243,6 +260,7 @@
   object-fit: cover;
 }
 
+/* Gray chat bubble for each comment */
 .commentContentBubble {
   background: #f3f2ef;
   border-radius: 12px;
@@ -280,7 +298,7 @@
 }
 
 /* ========================================================
-   MOBILE (<= 768px)
+   MOBILE (<= 768px): full-width feed and compact spacing
    ======================================================== */
 @media screen and (max-width: 768px) {
   .scrollComponent {
@@ -311,7 +329,7 @@
     min-width: 0;
     height: 46px;
     padding: 0.6rem 0.85rem;
-    font-size: 16px; /* Prevents mobile auto-zoom on tap */
+    font-size: 16px; /* Stops iOS/Android from zooming in on focus */
     box-sizing: border-box;
   }
 

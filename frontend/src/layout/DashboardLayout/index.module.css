@@ -1,11 +1,13 @@
+/* Full-viewport feed shell offset below the sticky top navigation bar */
 .container {
   width: 100%;
   min-height: calc(100vh - 58px);
   background: #f4f2ee;
-  overflow-x: hidden;
+  overflow-x: clip;
   box-sizing: border-box;
 }
 
+/* Three-column desktop workspace: left rail, flexible feed, right shortcut rail */
 .homecontainer {
   max-width: 1180px;
   margin: 0 auto;
@@ -17,14 +19,19 @@
   box-sizing: border-box;
 }
 
-.homecontainer__leftBar {
+.homecontainer__leftBar,
+.homecontainer__extracontainer {
   position: sticky;
   top: 74px;
+  align-self: start;
+  max-height: calc(100vh - 90px);
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 0.85rem;
 }
 
+/* Shared surface styling for sidebar cards and right-rail widgets */
 .profileCard,
 .navCard,
 .widgetCard {
@@ -49,6 +56,7 @@
   background: linear-gradient(120deg, #0a66c2, #0284c7);
 }
 
+/* Pull avatar upward to overlap the cover banner */
 .profileBody {
   padding: 0 0.95rem 1rem;
   margin-top: -26px;
@@ -112,19 +120,12 @@
   color: #0a66c2;
 }
 
+/* min-width: 0 prevents grid blowout from wide feed media or code blocks */
 .homecontainer__feedcontainer {
   min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 1rem;
-}
-
-.homecontainer__extracontainer {
-  position: sticky;
-  top: 74px;
-  display: flex;
-  flex-direction: column;
-  gap: 0.85rem;
 }
 
 .widgetCard {
@@ -180,6 +181,7 @@
   box-sizing: border-box;
 }
 
+/* Tablet breakpoint: collapse right rail to keep feed comfortable */
 @media screen and (max-width: 1024px) {
   .homecontainer {
     grid-template-columns: 220px minmax(0, 1fr);
@@ -190,7 +192,12 @@
   }
 }
 
+/* Mobile breakpoint: single-column feed with a fixed bottom navigation bar */
 @media screen and (max-width: 768px) {
+  .container {
+    padding-bottom: 72px; /* room for bottom nav */
+  }
+
   .homecontainer {
     grid-template-columns: 1fr;
     padding: 0 0 2rem;
@@ -203,12 +210,17 @@
   }
 
   .homecontainer__leftBar {
-    position: sticky;
-    top: 0;
-    z-index: 20;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    top: auto;
+    z-index: 40;
+    max-height: none;
+    overflow-y: visible;
     background: #ffffff;
-    border-bottom: 1px solid #e2e8f0;
-    padding: 0.35rem 0.25rem;
+    border-top: 1px solid #e2e8f0;
+    padding: 0.35rem 0.25rem env(safe-area-inset-bottom);
   }
 
   .navCard {
@@ -225,37 +237,14 @@
     flex: 1 1 0;
     flex-direction: column;
     justify-content: center;
+    min-height: 44px;
     gap: 0.2rem;
     padding: 0.3rem 0.15rem;
-    font-size: 0.68rem;
+    font-size: 0.7rem;
     border-radius: 8px;
   }
 
   .homecontainer__feedcontainer {
     padding: 0 0.75rem;
-  }
-}
-
-@media screen and (max-width: 768px) {
-  .container {
-    padding-bottom: 72px; /* room for bottom nav */
-  }
-
-  .homecontainer__leftBar {
-    position: fixed;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    top: auto;
-    z-index: 40;
-    background: #ffffff;
-    border-top: 1px solid #e2e8f0;
-    border-bottom: none;
-    padding: 0.35rem 0.25rem env(safe-area-inset-bottom);
-  }
-
-  .sidebaroption {
-    min-height: 44px;
-    font-size: 0.7rem;
   }
 }

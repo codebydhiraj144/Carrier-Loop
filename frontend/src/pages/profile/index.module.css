@@ -1,3 +1,4 @@
+/* Centered wrapper for the user's profile page */
 .container {
   width: 100%;
   max-width: 860px;
@@ -6,7 +7,7 @@
   box-sizing: border-box;
 }
 
-/* Banner & Overlapping Avatar */
+/* Cover banner with overlapping circular avatar */
 .bannerContainer {
   position: relative;
   width: 100%;
@@ -25,6 +26,7 @@
   display: block;
 }
 
+/* Shorter banner on mobile so the header stays compact */
 @media screen and (max-width: 768px) {
   .bannerContainer {
     height: 120px !important;
@@ -41,6 +43,7 @@
   }
 }
 
+/* Floating avatar overlapping the bottom-left of the cover */
 .avatarWrapper {
   position: absolute;
   bottom: -45px;
@@ -66,6 +69,7 @@
   display: block;
 }
 
+/* Hover prompt to change profile photo */
 .avatarOverlay {
   position: absolute;
   inset: 0;
@@ -85,7 +89,7 @@
   opacity: 1;
 }
 
-/* Profile Header */
+/* Profile name, headline, stats, and action buttons */
 .profileHeader {
   margin-top: 3.6rem;
   display: flex;
@@ -120,6 +124,7 @@
   margin: 0;
 }
 
+/* Prevents long headlines from stretching or clipping */
 .headlineText {
   width: 100% !important;
   min-width: 250px !important;
@@ -178,7 +183,7 @@
   background-color: #f0f7ff;
 }
 
-/* Sections */
+/* Resume and profile sections (About, Projects, Experience, Education, Certifications) */
 .sectionBlock {
   margin-top: 2rem;
   border-top: 1px solid #f1f5f9;
@@ -222,6 +227,7 @@
   margin: 0;
 }
 
+/* Top-right remove button on section cards */
 .deleteBtn {
   position: absolute;
   top: 6px;
@@ -255,7 +261,7 @@
   border-color: #94a3b8;
 }
 
-/* Skills */
+/* Skills chips with inline delete buttons */
 .skillsContainer {
   display: flex;
   flex-wrap: wrap;
@@ -292,7 +298,7 @@
 /* ========================================================
    Exact Dashboard Feed Classes (Matching Width & Layout)
    ======================================================== */
-/* In Profile CSS: remove the appended dashboard block, then use this for the feed */
+/* Stack of posts authored by the profile owner */
 .postsContainer {
   display: flex;
   flex-direction: column;
@@ -316,6 +322,7 @@
   box-sizing: border-box;
 }
 
+/* Action bar spacing (note: a second .optionsContainer below sets 80% width) */
 .optionsContainer {
   display: flex;
   width: 65%;
@@ -374,6 +381,7 @@
   display: block !important;
 }
 
+/* Overrides the 65% rule above so post action buttons span 80% on desktop */
 .optionsContainer {
   display: flex;
   width: 80%;
@@ -410,7 +418,7 @@
   font-size: 0.9rem;
 }
 
-/* Comments Modal Overlay */
+/* Comments modal overlay and thread list */
 .commentsContainer {
   position: fixed;
   top: 0;
@@ -543,7 +551,7 @@
   margin: 1rem 0;
 }
 
-/* Modals */
+/* Edit/add dialogs for intro, bio, experience, education, projects, and certifications */
 .modalOverlay {
   position: fixed;
   inset: 0;
@@ -689,6 +697,7 @@
 /* ========================================================
    MOBILE RESPONSIVE FIXES
    ======================================================== */
+/* Stack header info & buttons vertically and widen post controls on small screens */
 @media screen and (max-width: 768px) {
   .container {
     padding: 1rem 0.75rem;

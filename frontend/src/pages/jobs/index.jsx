@@ -1,12 +1,16 @@
 import React, { useEffect, useState, useCallback, useMemo } from "react";
 import { useRouter } from "next/router";
+import { useDispatch, useSelector } from "react-redux";
 import { clientServer } from "@/config";
+import { sendVerificationEmail } from "@/config/redux/action/authAction";
 import UserLayout from "@/layout/UserLayout";
 import styles from "./jobs.module.css";
 
 const FILTERS = ["All", "Internship", "Full-Time"];
 const APP_FILTERS = ["All", "Shortlisted", "Rejected", "Read", "Unread"];
+const MAX_RESUME_BYTES = 5 * 1024 * 1024;
 
+// Splits raw job text into readable paragraphs and highlights Responsibilities/Requirements/Qualifications headings
 function JobDescription({ text, className }) {
   if (!text) return null;
 
@@ -51,6 +55,7 @@ function JobDescription({ text, className }) {
   );
 }
 
+// Color pill styles for application outcomes
 const getStatusBadgeStyle = (status) => {
   if (status === "Shortlisted") {
     return { background: "#dcfce7", color: "#15803d" };
@@ -61,6 +66,7 @@ const getStatusBadgeStyle = (status) => {
   return { background: "#f1f5f9", color: "#475569" };
 };
 
+// Shows "Just now / 5m ago / 2h ago" for recent items, or a full Indian date+time for older ones
 const formatRelativeOrDate = (value, prefix = "") => {
   if (!value) return "";
   const parsed = new Date(value);
@@ -88,6 +94,7 @@ const formatRelativeOrDate = (value, prefix = "") => {
   return `${prefix ? `${prefix} ` : ""}${formattedDate} • ${formattedTime}`;
 };
 
+// Formats numeric pay values with ₹ and Indian comma grouping
 const formatPay = (pay) => {
   if (!pay) return "";
   const digits = Number(String(pay).replace(/[^\d]/g, ""));
@@ -98,16 +105,27 @@ const formatPay = (pay) => {
 
 export default function JobsBoard() {
   const router = useRouter();
+  const dispatch = useDispatch();
+  const authState = useSelector((state) => state.auth);
 
+  // Role & board data
+  const [role, setRole] = useState("student");
+  const [roleLoaded, setRoleLoaded] = useState(false);
   const [jobs, setJobs] = useState([]);
   const [loading, setLoading] = useState(true);
+
+  // Search, filters, and view switcher ("open" | "saved" | "applied")
   const [search, setSearch] = useState("");
   const [jobType, setJobType] = useState("All");
-  const [viewMode, setViewMode] = useState("open"); // "open" | "saved" | "applied"
+  const [viewMode, setViewMode] = useState("open");
+
+  // Bookmarked, hidden, and currently opened job in the side detail panel
   const [savedJobIds, setSavedJobIds] = useState([]);
   const [dismissedIds, setDismissedIds] = useState([]);
   const [savingJobId, setSavingJobId] = useState(null);
   const [activeJobId, setActiveJobId] = useState(null);
+
+  // Application modal + tracking state
   const [selectedJob, setSelectedJob] = useState(null);
   const [appliedIds, setAppliedIds] = useState([]);
   const [myApplications, setMyApplications] = useState([]);
@@ -115,8 +133,33 @@ export default function JobsBoard() {
   const [coverNote, setCoverNote] = useState("");
   const [resumeFile, setResumeFile] = useState(null);
   const [submitting, setSubmitting] = useState(false);
-  const [statusMessage, setStatusMessage] = useState({ type: "", text: "" });
+  const [statusMessage, setStatusMessage] = useState({
+    type: "",
+    text: "",
+    needsVerification: false,
+  });
 
+  const isRecruiter = String(role || "").toLowerCase() === "recruiter";
+
+  // Read logged-in user's role from localStorage so UI can switch to recruiter preview mode
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    let resolvedRole = String(localStorage.getItem("role") || "").toLowerCase();
+    if (!resolvedRole) {
+      try {
+        const parsedUser = JSON.parse(localStorage.getItem("user") || "null");
+        resolvedRole = String(
+          parsedUser?.role || parsedUser?.user?.role || "student"
+        ).toLowerCase();
+      } catch (_) {
+        resolvedRole = "student";
+      }
+    }
+    setRole(resolvedRole || "student");
+    setRoleLoaded(true);
+  }, []);
+
+  // Fetch public jobs from the backend using current search and job-type filters
   const fetchJobs = useCallback(async (queryText = "", typeFilter = "All") => {
     setLoading(true);
     try {
@@ -140,6 +183,7 @@ export default function JobsBoard() {
     }
   }, []);
 
+  // Load IDs and records of jobs the student has already applied to
   const fetchAppliedJobs = useCallback(async () => {
     try {
       const res = await clientServer.get("/applications/my");
@@ -153,6 +197,7 @@ export default function JobsBoard() {
     }
   }, []);
 
+  // Load bookmarked job IDs for the student
   const fetchSavedJobs = useCallback(async () => {
     try {
       const res = await clientServer.get("/get_saved_jobs");
@@ -167,11 +212,22 @@ export default function JobsBoard() {
     }
   }, []);
 
+  // Recruiters only see the public preview; students load their saved & applied lists
   useEffect(() => {
+    if (!roleLoaded) return;
+    if (isRecruiter) {
+      setAppliedIds([]);
+      setMyApplications([]);
+      setSavedJobIds([]);
+      setViewMode("open");
+      setSelectedJob(null);
+      return;
+    }
     fetchAppliedJobs();
     fetchSavedJobs();
-  }, [fetchAppliedJobs, fetchSavedJobs]);
+  }, [roleLoaded, isRecruiter, fetchAppliedJobs, fetchSavedJobs]);
 
+  // Debounce search/filter changes by 200ms to avoid spamming the API while typing
   useEffect(() => {
     const timer = setTimeout(() => {
       fetchJobs(search, jobType);
@@ -179,8 +235,10 @@ export default function JobsBoard() {
     return () => clearTimeout(timer);
   }, [search, jobType, fetchJobs]);
 
+  // Bookmark or unbookmark a job on the server
   const handleToggleSaveJob = async (e, jobId) => {
     e?.stopPropagation?.();
+    if (isRecruiter) return;
     const idStr = String(jobId);
     setSavingJobId(idStr);
     try {
@@ -205,6 +263,7 @@ export default function JobsBoard() {
     }
   };
 
+  // Hide a job locally for the current session
   const handleDismissJob = (e, jobId) => {
     e.stopPropagation();
     const idStr = String(jobId);
@@ -214,19 +273,42 @@ export default function JobsBoard() {
     }
   };
 
+  // Reset form fields before opening the apply modal
   const openApplyModal = (job) => {
+    if (isRecruiter) return;
     setSelectedJob(job);
     setCoverNote("");
     setResumeFile(null);
-    setStatusMessage({ type: "", text: "" });
+    setStatusMessage({ type: "", text: "", needsVerification: false });
   };
 
+  const handleResumeChange = (e) => {
+    const file = e.target.files?.[0] || null;
+    if (!file) {
+      setResumeFile(null);
+      return;
+    }
+    if (file.size > MAX_RESUME_BYTES) {
+      setResumeFile(null);
+      e.target.value = "";
+      setStatusMessage({
+        type: "error",
+        text: "Resume must be 5MB or smaller.",
+        needsVerification: false,
+      });
+      return;
+    }
+    setStatusMessage({ type: "", text: "", needsVerification: false });
+    setResumeFile(file);
+  };
+
+  // Submit cover note + optional resume file as multipart FormData
   const handleApplySubmit = async (e) => {
     e.preventDefault();
-    if (!selectedJob) return;
+    if (!selectedJob || isRecruiter || submitting) return;
 
     setSubmitting(true);
-    setStatusMessage({ type: "", text: "" });
+    setStatusMessage({ type: "", text: "", needsVerification: false });
 
     try {
       const formData = new FormData();
@@ -245,45 +327,57 @@ export default function JobsBoard() {
       setStatusMessage({
         type: "success",
         text: `Applied to ${selectedJob.title} at ${selectedJob.company}.`,
+        needsVerification: false,
       });
 
       setTimeout(() => {
         setSelectedJob(null);
-        setStatusMessage({ type: "", text: "" });
+        setStatusMessage({ type: "", text: "", needsVerification: false });
       }, 1000);
     } catch (err) {
       if (err.response?.status === 401) {
         router.push("/login");
         return;
       }
-      const msg = err.response?.data?.message || "Could not submit application.";
+      const data = err.response?.data || {};
+      const msg = data.message || "Could not submit application.";
       if (err.response?.status === 409) {
         const appliedId = selectedJob._id.toString();
         setAppliedIds((prev) => (prev.includes(appliedId) ? prev : [...prev, appliedId]));
-        await fetchAppliedJobs();
       }
-      setStatusMessage({ type: "error", text: msg });
+      setStatusMessage({
+        type: "error",
+        text: msg,
+        needsVerification: data.code === "EMAIL_NOT_VERIFIED",
+      });
     } finally {
       setSubmitting(false);
     }
   };
 
+  // Quick lookup: jobId -> application record
   const appByJobId = useMemo(() => {
+    if (isRecruiter) return {};
     const map = {};
     for (const app of myApplications) {
       const jId = app.jobId?._id ? app.jobId._id.toString() : app.jobId?.toString();
       if (jId) map[jId] = app;
     }
     return map;
-  }, [myApplications]);
+  }, [myApplications, isRecruiter]);
 
+  // Fast Sets for checking applied, saved, and dismissed jobs
   const appliedSet = useMemo(() => {
+    if (isRecruiter) return new Set();
     const set = new Set(appliedIds.map(String));
     Object.keys(appByJobId).forEach((id) => set.add(String(id)));
     return set;
-  }, [appliedIds, appByJobId]);
+  }, [appliedIds, appByJobId, isRecruiter]);
 
-  const savedSet = useMemo(() => new Set(savedJobIds.map(String)), [savedJobIds]);
+  const savedSet = useMemo(
+    () => (isRecruiter ? new Set() : new Set(savedJobIds.map(String))),
+    [savedJobIds, isRecruiter]
+  );
   const dismissedSet = useMemo(() => new Set(dismissedIds.map(String)), [dismissedIds]);
 
   const openJobs = useMemo(
@@ -296,11 +390,12 @@ export default function JobsBoard() {
   );
 
   const appliedJobsFromFeed = useMemo(
-    () => jobs.filter((job) => appliedSet.has(String(job._id))),
-    [jobs, appliedSet]
+    () => (isRecruiter ? [] : jobs.filter((job) => appliedSet.has(String(job._id)))),
+    [jobs, appliedSet, isRecruiter]
   );
 
   const appliedJobs = useMemo(() => {
+    if (isRecruiter) return [];
     const byId = new Map();
     appliedJobsFromFeed.forEach((job) => byId.set(String(job._id), job));
     myApplications.forEach((app) => {
@@ -312,18 +407,19 @@ export default function JobsBoard() {
       }
     });
     return Array.from(byId.values());
-  }, [appliedJobsFromFeed, myApplications]);
+  }, [appliedJobsFromFeed, myApplications, isRecruiter]);
 
   const savedOpenJobs = useMemo(
-    () => openJobs.filter((job) => savedSet.has(String(job._id))),
-    [openJobs, savedSet]
+    () => (isRecruiter ? [] : openJobs.filter((job) => savedSet.has(String(job._id)))),
+    [openJobs, savedSet, isRecruiter]
   );
 
   const displayedJobs = useMemo(() => {
+    if (isRecruiter) return openJobs;
     if (viewMode === "applied") return appliedJobs;
     if (viewMode === "saved") return savedOpenJobs;
     return openJobs;
-  }, [viewMode, appliedJobs, savedOpenJobs, openJobs]);
+  }, [isRecruiter, viewMode, appliedJobs, savedOpenJobs, openJobs]);
 
   const detailJob = activeJobId
     ? displayedJobs.find((j) => String(j._id) === String(activeJobId)) || null
@@ -341,9 +437,9 @@ export default function JobsBoard() {
   });
 
   const detailKey = detailJob ? detailJob._id.toString() : "";
-  const detailApp = detailKey ? appByJobId[detailKey] : null;
-  const detailApplied = detailKey ? appliedSet.has(detailKey) : false;
-  const detailSaved = detailKey ? savedSet.has(detailKey) : false;
+  const detailApp = !isRecruiter && detailKey ? appByJobId[detailKey] : null;
+  const detailApplied = !isRecruiter && detailKey ? appliedSet.has(detailKey) : false;
+  const detailSaved = !isRecruiter && detailKey ? savedSet.has(detailKey) : false;
   const detailStatus = detailApp?.status || "Applied";
   const detailStatusStyle = getStatusBadgeStyle(detailStatus);
   const detailShowOutcome =
@@ -367,13 +463,32 @@ export default function JobsBoard() {
       <div className={styles.container}>
         <div className={styles.header}>
           <div>
-            <span className={styles.badge}>Student Jobs Board</span>
-            <h1 className={styles.title}>Jobs based on your preferences</h1>
+            <span className={styles.badge}>
+              {isRecruiter ? "Recruiter Job Preview" : "Student Jobs Board"}
+            </span>
+            <h1 className={styles.title}>
+              {isRecruiter
+                ? "Public jobs directory"
+                : "Jobs based on your preferences"}
+            </h1>
             <p className={styles.subtitle}>
-              Click any role to view skills, description, and apply.
+              {isRecruiter
+                ? "Preview open listings and market roles. Manage postings and applicants in Recruiter Studio."
+                : "Click any role to view skills, description, and apply."}
             </p>
           </div>
-          <div className={styles.countPill}>{openJobs.length} Open</div>
+          <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+            {isRecruiter && (
+              <button
+                type="button"
+                onClick={() => router.push("/recruiter/dashboard")}
+                className={styles.filterBtn}
+              >
+                Open Recruiter Studio
+              </button>
+            )}
+            <div className={styles.countPill}>{openJobs.length} Open</div>
+          </div>
         </div>
 
         <div className={styles.filterBar}>
@@ -403,31 +518,35 @@ export default function JobsBoard() {
               </button>
             ))}
 
-            <button
-              type="button"
-              onClick={() => {
-                setViewMode((prev) => (prev === "saved" ? "open" : "saved"));
-                setActiveJobId(null);
-              }}
-              className={`${styles.filterBtn} ${
-                viewMode === "saved" ? styles.filterBtnActive : ""
-              }`}
-            >
-              Saved ({savedOpenJobs.length})
-            </button>
+            {!isRecruiter && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setViewMode((prev) => (prev === "saved" ? "open" : "saved"));
+                    setActiveJobId(null);
+                  }}
+                  className={`${styles.filterBtn} ${
+                    viewMode === "saved" ? styles.filterBtnActive : ""
+                  }`}
+                >
+                  Saved ({savedOpenJobs.length})
+                </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setViewMode((prev) => (prev === "applied" ? "open" : "applied"));
-                setActiveJobId(null);
-              }}
-              className={`${styles.filterBtn} ${
-                viewMode === "applied" ? styles.filterBtnActive : ""
-              }`}
-            >
-              Applied ({appliedJobs.length})
-            </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setViewMode((prev) => (prev === "applied" ? "open" : "applied"));
+                    setActiveJobId(null);
+                  }}
+                  className={`${styles.filterBtn} ${
+                    viewMode === "applied" ? styles.filterBtnActive : ""
+                  }`}
+                >
+                  Applied ({appliedJobs.length})
+                </button>
+              </>
+            )}
 
             {dismissedIds.length > 0 && (
               <button
@@ -445,9 +564,9 @@ export default function JobsBoard() {
           <div className={styles.emptyCard}>Loading open positions...</div>
         ) : displayedJobs.length === 0 ? (
           <div className={styles.emptyCard}>
-            {viewMode === "applied"
+            {!isRecruiter && viewMode === "applied"
               ? "No applied jobs yet."
-              : viewMode === "saved"
+              : !isRecruiter && viewMode === "saved"
               ? "No saved open jobs yet. Click Save on any role to bookmark it here."
               : "No matching openings right now. Try clearing your search or filter."}
           </div>
@@ -463,8 +582,8 @@ export default function JobsBoard() {
                 const initials = (job.company || "CL").slice(0, 2).toUpperCase();
                 const payLabel = formatPay(job.stipendOrSalary);
                 const isActive = detailJob && String(detailJob._id) === jobKey;
-                const isApplied = appliedSet.has(jobKey);
-                const isSaved = savedSet.has(jobKey);
+                const isApplied = !isRecruiter && appliedSet.has(jobKey);
+                const isSaved = !isRecruiter && savedSet.has(jobKey);
                 const metaLine = [
                   job.company,
                   job.location || "Remote",
@@ -506,7 +625,9 @@ export default function JobsBoard() {
                             {idx > 0 && <span className={styles.dot}>·</span>}
                             <span
                               className={
-                                part === "Applied" || part === "Shortlisted" || part === "Rejected"
+                                part === "Applied" ||
+                                part === "Shortlisted" ||
+                                part === "Rejected"
                                   ? styles.feedApplied
                                   : styles.feedMuted
                               }
@@ -518,26 +639,28 @@ export default function JobsBoard() {
                       </div>
                     </div>
 
-                    <div className={styles.feedRowActions}>
-                      <button
-                        type="button"
-                        disabled={savingJobId === jobKey}
-                        onClick={(e) => handleToggleSaveJob(e, job._id)}
-                        className={styles.inlineSaveBtn}
-                      >
-                        {savingJobId === jobKey ? "..." : isSaved ? "Saved" : "Save"}
-                      </button>
-                      {viewMode !== "applied" && (
+                    {!isRecruiter && (
+                      <div className={styles.feedRowActions}>
                         <button
                           type="button"
-                          aria-label={`Hide ${job.title}`}
-                          onClick={(e) => handleDismissJob(e, job._id)}
-                          className={styles.dismissBtn}
+                          disabled={savingJobId === jobKey}
+                          onClick={(e) => handleToggleSaveJob(e, job._id)}
+                          className={styles.inlineSaveBtn}
                         >
-                          ×
+                          {savingJobId === jobKey ? "..." : isSaved ? "Saved" : "Save"}
                         </button>
-                      )}
-                    </div>
+                        {viewMode !== "applied" && (
+                          <button
+                            type="button"
+                            aria-label={`Hide ${job.title}`}
+                            onClick={(e) => handleDismissJob(e, job._id)}
+                            className={styles.dismissBtn}
+                          >
+                            ×
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -599,53 +722,65 @@ export default function JobsBoard() {
                 )}
 
                 <div className={styles.detailActions}>
-                  <button
-                    type="button"
-                    disabled={detailApplied}
-                    onClick={() => openApplyModal(detailJob)}
-                    className={detailApplied ? styles.appliedBtn : styles.applyBtn}
-                  >
-                    {detailApplied ? "Applied" : "Apply Now"}
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={savingJobId === detailKey}
-                    onClick={(e) => handleToggleSaveJob(e, detailJob._id)}
-                    className={styles.saveBtn}
-                    style={{
-                      background: detailSaved ? "#e0f2fe" : "#ffffff",
-                    }}
-                  >
-                    {savingJobId === detailKey
-                      ? "Saving..."
-                      : detailSaved
-                      ? "Saved"
-                      : "Save Job"}
-                  </button>
-
-                  {detailApplied && (
+                  {isRecruiter ? (
+                    <button
+                      type="button"
+                      onClick={() => router.push("/recruiter/dashboard")}
+                      className={styles.applyBtn}
+                    >
+                      Manage in Recruiter Studio
+                    </button>
+                  ) : (
                     <>
-                      {detailShowOutcome && (
-                        <span
-                          className={styles.statusPill}
-                          style={{
-                            background: detailStatusStyle.background,
-                            color: detailStatusStyle.color,
-                          }}
-                        >
-                          {detailStatus}
-                        </span>
-                      )}
-                      <span
-                        className={styles.statusPill}
+                      <button
+                        type="button"
+                        disabled={detailApplied}
+                        onClick={() => openApplyModal(detailJob)}
+                        className={detailApplied ? styles.appliedBtn : styles.applyBtn}
+                      >
+                        {detailApplied ? "Applied" : "Apply Now"}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={savingJobId === detailKey}
+                        onClick={(e) => handleToggleSaveJob(e, detailJob._id)}
+                        className={styles.saveBtn}
                         style={{
-                          background: detailRead ? "#dcfce7" : "#fef3c7",
-                          color: detailRead ? "#15803d" : "#92400e",
+                          background: detailSaved ? "#e0f2fe" : "#ffffff",
                         }}
                       >
-                        {detailRead ? "Read by Recruiter" : "Unread by Recruiter"}
-                      </span>
+                        {savingJobId === detailKey
+                          ? "Saving..."
+                          : detailSaved
+                          ? "Saved"
+                          : "Save Job"}
+                      </button>
+
+                      {detailApplied && (
+                        <>
+                          {detailShowOutcome && (
+                            <span
+                              className={styles.statusPill}
+                              style={{
+                                background: detailStatusStyle.background,
+                                color: detailStatusStyle.color,
+                              }}
+                            >
+                              {detailStatus}
+                            </span>
+                          )}
+                          <span
+                            className={styles.statusPill}
+                            style={{
+                              background: detailRead ? "#dcfce7" : "#fef3c7",
+                              color: detailRead ? "#15803d" : "#92400e",
+                            }}
+                          >
+                            {detailRead ? "Read by Recruiter" : "Unread by Recruiter"}
+                          </span>
+                        </>
+                      )}
                     </>
                   )}
                 </div>
@@ -675,7 +810,7 @@ export default function JobsBoard() {
           </div>
         )}
 
-        {myApplications.length > 0 && (
+        {!isRecruiter && myApplications.length > 0 && (
           <div className={styles.applicationsSection}>
             <div className={styles.applicationsHeader}>
               <h2 className={styles.applicationsTitle}>
@@ -723,7 +858,7 @@ export default function JobsBoard() {
                           <strong>{app.jobId?.title || "Job Role"}</strong>
                           <span className={styles.applicationCompany}>
                             {" "}
-- {app.jobId?.company || "Company"}
+                            - {app.jobId?.company || "Company"}
                           </span>
                         </div>
                         {appliedAtLabel && (
@@ -760,7 +895,7 @@ export default function JobsBoard() {
           </div>
         )}
 
-        {selectedJob && (
+        {!isRecruiter && selectedJob && (
           <div className={styles.modalBackdrop} onClick={() => setSelectedJob(null)}>
             <div className={styles.modalCard} onClick={(e) => e.stopPropagation()}>
               <h3 className={styles.modalTitle}>Apply to {selectedJob.title}</h3>
@@ -778,7 +913,7 @@ export default function JobsBoard() {
                     id="resumeUpload"
                     type="file"
                     accept=".pdf,.doc,.docx"
-                    onChange={(e) => setResumeFile(e.target.files?.[0] || null)}
+                    onChange={handleResumeChange}
                     className={styles.fileInput}
                   />
                 </div>
@@ -795,14 +930,29 @@ export default function JobsBoard() {
                 />
 
                 {statusMessage.text && (
-                  <p
-                    className={styles.successText}
-                    style={{
-                      color: statusMessage.type === "error" ? "#b91c1c" : "#15803d",
-                    }}
-                  >
-                    {statusMessage.text}
-                  </p>
+                  <div style={{ marginTop: "8px" }}>
+                    <p
+                      className={styles.successText}
+                      style={{
+                        color: statusMessage.type === "error" ? "#b91c1c" : "#15803d",
+                      }}
+                    >
+                      {statusMessage.text}
+                    </p>
+                    {statusMessage.needsVerification && (
+                      <button
+                        type="button"
+                        disabled={authState.verificationLoading}
+                        onClick={() => dispatch(sendVerificationEmail())}
+                        className={styles.filterBtn}
+                        style={{ marginTop: "6px" }}
+                      >
+                        {authState.verificationLoading
+                          ? "Sending..."
+                          : "Resend verification email"}
+                      </button>
+                    )}
+                  </div>
                 )}
 
                 <div className={styles.modalActions}>

@@ -3,7 +3,11 @@ import styles from './index.module.css'
 import { useRouter } from 'next/router'
 import { useDispatch, useSelector } from 'react-redux'
 import { BASE_URL } from '@/config'
-import { getAllUsers, getAboutUser } from '@/config/redux/action/authAction'
+import {
+  getAllUsers,
+  getAboutUser,
+  sendVerificationEmail,
+} from '@/config/redux/action/authAction'
 
 const DEFAULT_AVATAR =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='32' fill='%23e2e8f0'/%3E%3Ccircle cx='32' cy='24' r='11' fill='%2394a3b8'/%3E%3Cpath d='M12 55c3.5-10 11.5-15 20-15s16.5 5 20 15' fill='%2394a3b8'/%3E%3C/svg%3E"
@@ -13,9 +17,10 @@ const NAV_ITEMS = [
   { href: '/discover', label: 'Discover' },
   { href: '/my_connections', label: 'Connections' },
   { href: '/messages', label: 'Messages' },
-  { href: '/jobs', label: 'Jobs' },
+  { href: '/jobs', label: 'Jobs', recruiterLabel: 'Jobs Preview' },
 ]
 
+// Normalize relative/Windows avatar paths to backend /uploads URLs; fall back to inline SVG
 function resolveAvatarUrl(value) {
   if (!value) return DEFAULT_AVATAR
   const raw = String(value).trim()
@@ -71,9 +76,13 @@ export default function DashboardLayout({ children }) {
   const router = useRouter()
   const dispatch = useDispatch()
   const authState = useSelector((state) => state.auth)
+
+  // Guards prevent duplicate redirects or repeated bootstrap fetches across re-renders
   const redirectedRef = useRef(false)
   const fetchedUsersRef = useRef(false)
+  const fetchedAboutRef = useRef(false)
 
+  // Gate protected routes on token/auth state and lazily hydrate directory + profile data
   useEffect(() => {
     if (!router.isReady) return
 
@@ -81,6 +90,7 @@ export default function DashboardLayout({ children }) {
       typeof window !== 'undefined' ? localStorage.getItem('token') : null
 
     if (!token && !authState.loggedIn) {
+      fetchedAboutRef.current = false
       if (!redirectedRef.current && router.pathname !== '/login') {
         redirectedRef.current = true
         router.replace('/login')
@@ -88,12 +98,15 @@ export default function DashboardLayout({ children }) {
       return
     }
 
+    redirectedRef.current = false
+
     if (!fetchedUsersRef.current && !authState.all_profiles_fetched) {
       fetchedUsersRef.current = true
       dispatch(getAllUsers())
     }
 
-    if (!authState.user && !authState.authChecking) {
+    if (!authState.user && !authState.profileFetched && !fetchedAboutRef.current) {
+      fetchedAboutRef.current = true
       dispatch(getAboutUser())
     }
   }, [
@@ -103,33 +116,92 @@ export default function DashboardLayout({ children }) {
     dispatch,
     authState.loggedIn,
     authState.user,
-    authState.authChecking,
+    authState.profileFetched,
     authState.all_profiles_fetched,
   ])
 
+  // Unwrap nested profile/user shapes returned by different auth endpoints
+  const resolvedAuth = useMemo(() => {
+    const raw = authState.user || authState.profile || {}
+    const profileObj =
+      raw?.profile && typeof raw.profile === 'object' ? raw.profile : raw
+    const userObj =
+      profileObj?.userId && typeof profileObj.userId === 'object'
+        ? profileObj.userId
+        : raw?.user && typeof raw.user === 'object'
+          ? raw.user
+          : profileObj
+
+    return { raw, profileObj, userObj }
+  }, [authState.user, authState.profile])
+
+  const isEmailVerified = useMemo(() => {
+    const { raw, userObj } = resolvedAuth
+    if (typeof authState?.user?.isVerified === 'boolean') {
+      return authState.user.isVerified
+    }
+    if (typeof userObj?.isVerified === 'boolean') {
+      return userObj.isVerified
+    }
+    if (typeof raw?.isVerified === 'boolean') {
+      return raw.isVerified
+    }
+    return true
+  }, [authState?.user?.isVerified, resolvedAuth])
+
+  // Check Redux, nested user objects, and localStorage so role stays accurate during hydration
+  const isRecruiter = useMemo(() => {
+    const { raw, profileObj, userObj } = resolvedAuth
+    const storageRole =
+      typeof window !== 'undefined' ? localStorage.getItem('role') : ''
+    return (
+      String(
+        userObj?.role ||
+          profileObj?.role ||
+          raw?.role ||
+          authState?.role ||
+          storageRole ||
+          ''
+      ).toLowerCase() === 'recruiter'
+    )
+  }, [resolvedAuth, authState?.role])
+
+  // Assemble sidebar identity fields and role-aware headlines
   const profileInfo = useMemo(() => {
-    const raw = authState.user
-    const userObj = raw?.userId || raw || {}
+    const { raw, profileObj, userObj } = resolvedAuth
     const rawAvatar =
+      userObj?.profilepicture ||
+      userObj?.profilePicture ||
+      profileObj?.profilepicture ||
+      profileObj?.profilePicture ||
       raw?.profilepicture ||
       raw?.profilePicture ||
-      userObj.profilepicture ||
-      userObj.profilePicture ||
-      raw?.userId?.profilepicture ||
       ''
 
+    const companyName = String(
+      userObj?.companyName || profileObj?.companyName || ''
+    ).trim()
+
     return {
-      name: userObj.name || userObj.username || 'Member',
-      username: userObj.username || '',
-      headline:
-        raw?.currentPost ||
-        raw?.headline ||
-        userObj.currentPost ||
-        userObj.headline ||
-        'Computer Science • MERN Stack',
+      name: userObj?.name || userObj?.username || 'Member',
+      username: userObj?.username || '',
+      headline: isRecruiter
+        ? companyName
+          ? `Recruiter · ${companyName}`
+          : 'Recruiter · Hiring Workspace'
+        : profileObj?.currentPost ||
+          profileObj?.headline ||
+          userObj?.currentPost ||
+          userObj?.headline ||
+          'Computer Science • MERN Stack',
       avatar: resolveAvatarUrl(rawAvatar),
     }
-  }, [authState.user])
+  }, [resolvedAuth, isRecruiter])
+
+  const handleResendVerification = () => {
+    if (authState.verificationLoading) return
+    dispatch(sendVerificationEmail())
+  }
 
   return (
     <div className={styles.container}>
@@ -159,6 +231,8 @@ export default function DashboardLayout({ children }) {
           <nav className={styles.navCard} aria-label="Primary navigation">
             {NAV_ITEMS.map((item) => {
               const isActive = router.pathname.startsWith(item.href)
+              const label =
+                isRecruiter && item.recruiterLabel ? item.recruiterLabel : item.label
               return (
                 <button
                   key={item.href}
@@ -169,15 +243,89 @@ export default function DashboardLayout({ children }) {
                   }`}
                 >
                   <NavIcon href={item.href} />
-                  <span>{item.label}</span>
+                  <span>{label}</span>
                 </button>
               )
             })}
+
+            {/* Expose Recruiter Studio only for recruiter accounts */}
+            {isRecruiter && (
+              <button
+                type="button"
+                onClick={() => router.push('/recruiter/dashboard')}
+                className={`${styles.sidebaroption} ${
+                  router.pathname.startsWith('/recruiter')
+                    ? styles.sidebaroptionActive
+                    : ''
+                }`}
+              >
+                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.6} stroke="currentColor" width="20" height="20">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M3.75 3v11.25A2.25 2.25 0 0 0 6 16.5h2.25M3.75 3h-1.5m1.5 0h16.5m0 0h1.5m-1.5 0v11.25A2.25 2.25 0 0 1 18 16.5h-2.25m-7.5 0h7.5m-7.5 0-1 3m8.5-3 1 3m0 0 .5 1.5m-.5-1.5h-9.5m0 0-.5 1.5" />
+                </svg>
+                <span>Recruiter Studio</span>
+              </button>
+            )}
           </nav>
         </aside>
 
         {/* Central Feed Section */}
         <main className={styles.homecontainer__feedcontainer}>
+          {(authState.loggedIn || authState.user) && !isEmailVerified && (
+            <div
+              role="status"
+              aria-live="polite"
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '12px',
+                padding: '12px 16px',
+                marginBottom: '14px',
+                borderRadius: '12px',
+                border: '1px solid #f59e0b',
+                background: '#fffbeb',
+                color: '#78350f',
+                fontSize: '0.9rem',
+              }}
+            >
+              <div>
+                <strong>Verify your email</strong> to create or share posts.
+                Browsing, likes, comments, and messages remain open.
+                {authState.verificationMessage && (
+                  <div style={{ marginTop: '4px', color: '#065f46' }}>
+                    {authState.verificationMessage}
+                  </div>
+                )}
+                {authState.verificationError && (
+                  <div style={{ marginTop: '4px', color: '#991b1b' }}>
+                    {authState.verificationError}
+                  </div>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={handleResendVerification}
+                disabled={authState.verificationLoading}
+                style={{
+                  padding: '8px 14px',
+                  borderRadius: '8px',
+                  border: 'none',
+                  background: '#d97706',
+                  color: '#ffffff',
+                  fontWeight: 600,
+                  cursor: authState.verificationLoading ? 'not-allowed' : 'pointer',
+                  opacity: authState.verificationLoading ? 0.7 : 1,
+                }}
+              >
+                {authState.verificationLoading
+                  ? 'Sending...'
+                  : authState.verificationSent
+                  ? 'Resend Link'
+                  : 'Verify Email'}
+              </button>
+            </div>
+          )}
           {children}
         </main>
 
@@ -186,16 +334,28 @@ export default function DashboardLayout({ children }) {
           <div className={styles.widgetCard}>
             <div className={styles.widgetTitle}>CareerLoop Pulse</div>
             <p className={styles.widgetText}>
-              Keep your profile skills updated and check open internships before applying.
+              {isRecruiter
+                ? 'Jump back to Recruiter Dashboard to manage job postings, applicants, and match scores.'
+                : 'Keep your profile skills updated and check open internships before applying.'}
             </p>
             <div className={styles.widgetActions}>
-              <button
-                type="button"
-                onClick={() => router.push('/jobs')}
-                className={styles.widgetPrimaryBtn}
-              >
-                Explore Jobs
-              </button>
+              {isRecruiter ? (
+                <button
+                  type="button"
+                  onClick={() => router.push('/recruiter/dashboard')}
+                  className={styles.widgetPrimaryBtn}
+                >
+                  Recruiter Dashboard
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => router.push('/jobs')}
+                  className={styles.widgetPrimaryBtn}
+                >
+                  Explore Jobs
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => router.push('/discover')}

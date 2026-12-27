@@ -1,3 +1,4 @@
+/* Sidebar card wrapper for "People You May Know" */
 .widgetCard {
   background: #ffffff;
   border: 1px solid #e0e0e0;
@@ -34,6 +35,7 @@
   object-fit: cover;
 }
 
+/* Flex shrink/overflow constraints so long names/headlines truncate inside the row */
 .userInfo {
   display: flex;
   flex-direction: column;

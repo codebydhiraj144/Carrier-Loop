@@ -4,15 +4,26 @@ import jwt from "jsonwebtoken";
 import Message from "../models/message.model.js";
 import User from "../models/user.model.js";
 import { areUsersConnected } from "../utils/areUsersConnected.js";
+import { setNotificationEmitter } from "../utils/createNotification.js";
+// Optional: uncomment after adding "NEW_MESSAGE" to notification.model.js enum
+// import { createNotification } from "../utils/createNotification.js";
 
-const onlineUsers = new Map(); // userId -> Set(socketId)
-const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN || "http://localhost:3000";
+// Track multiple active tabs/sockets per user so presence only drops when all disconnect
+const onlineUsers = new Map();
+
+const ALLOWED_ORIGINS = (
+  process.env.CLIENT_ORIGIN ||
+  process.env.FRONTEND_URL ||
+  "http://localhost:3000"
+)
+  .split(",")
+  .map((o) => o.trim())
+  .filter(Boolean);
 
 const emitOnlineUsers = (io) => {
   io.emit("online_users", Array.from(onlineUsers.keys()));
 };
 
-// [CHANGE] Resolves socket user via JWT first, then falls back to DB token lookup
 const resolveSocketUser = async (token) => {
   const cleanToken = String(token || "").trim();
   if (!cleanToken) return null;
@@ -20,25 +31,41 @@ const resolveSocketUser = async (token) => {
   try {
     const decoded = jwt.verify(cleanToken, process.env.JWT_SECRET);
     const userId = decoded?.id || decoded?._id || decoded?.userId;
-    if (userId && mongoose.isValidObjectId(userId)) {
-      const jwtUser = await User.findById(userId).select("_id");
-      if (jwtUser) return jwtUser;
-    }
-  } catch (_) {
-    // Not a valid/current JWT; fall through to opaque DB token lookup
-  }
+    if (!userId || !mongoose.isValidObjectId(userId)) return null;
 
-  return User.findOne({ token: cleanToken }).select("_id");
+    const user = await User.findById(userId).select("_id name profilepicture tokenVersion");
+    if (!user) return null;
+
+    if (
+      typeof decoded?.tokenVersion === "number" &&
+      decoded.tokenVersion !== user.tokenVersion
+    ) {
+      return null;
+    }
+
+    return user;
+  } catch (_) {
+    return null;
+  }
 };
 
 export const initChatSocket = (httpServer) => {
   const io = new Server(httpServer, {
-    // [CHANGE] Match Express CORS with credentials support
     cors: {
-      origin: CLIENT_ORIGIN,
+      origin: (origin, callback) => {
+        if (!origin || ALLOWED_ORIGINS.includes(origin)) {
+          return callback(null, true);
+        }
+        return callback(new Error("Not allowed by Socket.IO CORS"));
+      },
       methods: ["GET", "POST"],
       credentials: true,
     },
+  });
+
+  // Connect createNotification() to Socket.IO so likes/comments/shares/jobs push live
+  setNotificationEmitter((userId, notificationDoc) => {
+    io.to(String(userId)).emit("notification:new", notificationDoc);
   });
 
   io.on("connection", (socket) => {
@@ -50,6 +77,7 @@ export const initChatSocket = (httpServer) => {
 
         const userIdStr = String(user._id);
         socket.data.userId = userIdStr;
+        socket.data.userName = user.name;
         socket.join(userIdStr);
 
         if (!onlineUsers.has(userIdStr)) {
@@ -99,8 +127,33 @@ export const initChatSocket = (httpServer) => {
           text: cleanText,
         });
 
-        io.to(String(sender._id)).emit("receive_message", savedMessage);
-        io.to(String(receiverId)).emit("receive_message", savedMessage);
+        const senderIdStr = String(sender._id);
+        const receiverIdStr = String(receiverId);
+
+        io.to(senderIdStr).emit("receive_message", savedMessage);
+        io.to(receiverIdStr).emit("receive_message", savedMessage);
+
+        // Live DM notification (toast / unread badge) for the recipient
+        io.to(receiverIdStr).emit("message_notification", {
+          messageId: savedMessage._id,
+          senderId: senderIdStr,
+          senderName: sender.name,
+          senderAvatar: sender.profilepicture,
+          text: cleanText.slice(0, 120),
+          createdAt: savedMessage.createdAt,
+        });
+
+        // Optional persistent bell alert once "NEW_MESSAGE" is added to notification.model.js enum:
+        // if (!onlineUsers.has(receiverIdStr)) {
+        //   await createNotification({
+        //     recipientId: receiverId,
+        //     senderId: sender._id,
+        //     type: "NEW_MESSAGE",
+        //     title: "New Message",
+        //     message: `${sender.name}: ${cleanText.slice(0, 80)}`,
+        //     link: `/messages?userId=${senderIdStr}`,
+        //   });
+        // }
       } catch (err) {
         socket.emit("message_error", { message: "Failed to send message" });
       }

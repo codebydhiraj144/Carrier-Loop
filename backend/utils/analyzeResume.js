@@ -6,6 +6,7 @@ import { createRequire } from "module";
 
 const require = createRequire(import.meta.url);
 
+// Clamp resume paths inside uploads/ to prevent path traversal
 function resolveResumeFilePath(resumeUrl) {
   if (!resumeUrl) return null;
   const cleanRel = String(resumeUrl).replace(/^\/+/, "");
@@ -18,6 +19,7 @@ function resolveResumeFilePath(resumeUrl) {
   return fs.existsSync(candidate) ? candidate : null;
 }
 
+// Parse PDF URI annotations and inflated streams to catch links omitted from text extraction
 function extractCompressedAndRawUris(buffer) {
   if (!Buffer.isBuffer(buffer)) return [];
   const uris = new Set();
@@ -54,6 +56,7 @@ function extractCompressedAndRawUris(buffer) {
   const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
   let match;
   let streamCount = 0;
+  // Cap inflated streams to avoid decompression bombs on malformed PDFs
   while ((match = streamRegex.exec(raw)) !== null && streamCount < 150) {
     streamCount += 1;
     try {
@@ -96,6 +99,7 @@ function escapeRegex(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+// Match skill aliases with boundary checks so short tokens (e.g. "js", "ts") don't over-match
 function hasSkillMatch(corpus, skill) {
   const normalized = String(skill).trim().toLowerCase();
   if (!normalized) return false;
@@ -132,6 +136,7 @@ function hasSkillMatch(corpus, skill) {
   });
 }
 
+// Hash resume + job requirements so cached hybrid analyses invalidate on edits
 function computeResumeHash(buffer, job) {
   const hash = crypto.createHash("sha256");
   hash.update(buffer);
@@ -172,6 +177,7 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// Grounded LLM pass; returns null on missing key/empty text/errors so deterministic scoring still succeeds
 async function analyzeWithGemini({ resumeText, links, job, deterministic }) {
   const apiKey = (process.env.GEMINI_API_KEY || "").trim();
   if (!apiKey) {
@@ -247,6 +253,7 @@ async function analyzeWithGemini({ resumeText, links, job, deterministic }) {
             errBody.slice(0, 500)
           );
 
+          // Retry transient rate-limit / overload responses with jittered backoff
           if (
             (response.status === 429 || response.status === 503) &&
             attempt < maxAttemptsPerModel
@@ -320,6 +327,7 @@ async function analyzeWithGemini({ resumeText, links, job, deterministic }) {
   return null;
 }
 
+// Hybrid scorer: deterministic skill/link checks plus optional Gemini fit review
 export async function analyzeResumeAgainstJob(resumeUrl, job, options = {}) {
   const requiredSkills = Array.isArray(job?.requiredSkills)
     ? job.requiredSkills
@@ -350,6 +358,7 @@ export async function analyzeResumeAgainstJob(resumeUrl, job, options = {}) {
   const buffer = await fs.promises.readFile(filePath);
   const resumeHash = computeResumeHash(buffer, job);
 
+  // Reuse cached hybrid result when neither the resume nor job requirements changed
   const prev = options?.previousAnalysis;
   if (
     !options?.force &&
@@ -438,6 +447,7 @@ export async function analyzeResumeAgainstJob(resumeUrl, job, options = {}) {
     notes.push("No LinkedIn link");
   }
 
+  // Blend deterministic skill match (40%) with LLM fit assessment (60%) when available
   const finalScore =
     ai?.aiFitScore !== null && ai?.aiFitScore !== undefined
       ? Math.round(deterministicScore * 0.4 + ai.aiFitScore * 0.6)

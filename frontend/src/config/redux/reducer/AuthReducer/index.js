@@ -1,7 +1,11 @@
 import { createSlice } from "@reduxjs/toolkit";
 import {
   loginUser,
+  googleAuthUser,
   registerUser,
+  sendVerificationEmail,
+  verifyEmailToken,
+  logoutUser,
   getAboutUser,
   getAllUsers,
   getMyConnectionRequests,
@@ -23,14 +27,33 @@ const initialState = {
   loggedIn: false,
   message: "",
   all_profiles_fetched: false,
+  verificationLoading: false,
+  verificationSent: false,
+  verificationError: "",
+  verificationMessage: "",
+};
+
+const extractErrorMessage = (payload, fallback = "Something went wrong") => {
+  if (typeof payload === "string") return payload;
+  return payload?.message || fallback;
 };
 
 const clearAuthStorage = () => {
-  if (typeof window !== "undefined") {
+  if (typeof window === "undefined") return;
+  try {
     localStorage.removeItem("token");
     localStorage.removeItem("role");
     localStorage.removeItem("user");
-  }
+  } catch (_) {}
+};
+
+const syncAuthStorage = (token, role, user) => {
+  if (typeof window === "undefined") return;
+  try {
+    if (token) localStorage.setItem("token", token);
+    if (role) localStorage.setItem("role", role);
+    if (user) localStorage.setItem("user", JSON.stringify(user));
+  } catch (_) {}
 };
 
 const authSlice = createSlice({
@@ -41,12 +64,11 @@ const authSlice = createSlice({
       clearAuthStorage();
       return { ...initialState };
     },
-    handleLoginUser: (state) => {
-      state.message = "hello";
-    },
     emptyMessage: (state) => {
       state.message = "";
       state.isError = false;
+      state.verificationError = "";
+      state.verificationMessage = "";
     },
     setTokenIsThere: (state) => {
       state.isTokenThere = true;
@@ -58,36 +80,38 @@ const authSlice = createSlice({
       state.profileFetched = false;
       state.user = null;
       state.profile = null;
+      state.role = "student";
+      state.verificationSent = false;
+      state.verificationError = "";
+      state.verificationMessage = "";
     },
   },
   extraReducers: (builder) => {
     builder
-      // Login
+      // --- Login ---
       .addCase(loginUser.pending, (state) => {
         state.isLoading = true;
         state.isError = false;
         state.isSuccess = false;
-        state.message = "knocking the door";
+        state.message = "Signing you in...";
       })
       .addCase(loginUser.fulfilled, (state, action) => {
         const userObj = action.payload?.user || null;
-        const verified = userObj?.isVerified === true;
-        const resolvedRole =
-          action.payload?.role ||
-          userObj?.role ||
-          state.role ||
-          "student";
+        const token = action.payload?.token || "";
+        const resolvedRole = String(
+          action.payload?.role || userObj?.role || state.role || "student"
+        ).toLowerCase();
 
         state.isLoading = false;
         state.isError = false;
         state.isSuccess = true;
         state.user = userObj;
         state.role = resolvedRole;
-        state.loggedIn = verified;
-        state.isTokenThere = Boolean(verified && action.payload?.token);
-        state.message = verified
-          ? "login success"
-          : action.payload?.message || "Please verify your email before signing in.";
+        state.loggedIn = Boolean(token || userObj);
+        state.isTokenThere = Boolean(token);
+        state.message = action.payload?.message || "Login successful";
+
+        syncAuthStorage(token, resolvedRole, userObj);
       })
       .addCase(loginUser.rejected, (state, action) => {
         state.isLoading = false;
@@ -95,96 +119,228 @@ const authSlice = createSlice({
         state.isSuccess = false;
         state.loggedIn = false;
         state.isTokenThere = false;
-        state.message = action.payload;
+        state.message = extractErrorMessage(action.payload, "Login failed");
       })
 
-      // Register
-      .addCase(registerUser.pending, (state) => {
+      // --- Google Sign-In ---
+      .addCase(googleAuthUser.pending, (state) => {
         state.isLoading = true;
         state.isError = false;
         state.isSuccess = false;
-        state.message = "Registering you";
+        state.message = "Signing in with Google...";
       })
-      .addCase(registerUser.fulfilled, (state, action) => {
+      .addCase(googleAuthUser.fulfilled, (state, action) => {
         const userObj = action.payload?.user || null;
-        const verified = userObj?.isVerified === true;
-        const resolvedRole =
-          action.payload?.role ||
-          userObj?.role ||
-          state.role ||
-          "student";
+        const token = action.payload?.token || "";
+        const resolvedRole = String(
+          action.payload?.role || userObj?.role || state.role || "student"
+        ).toLowerCase();
 
         state.isLoading = false;
         state.isError = false;
         state.isSuccess = true;
         state.user = userObj;
         state.role = resolvedRole;
-        state.loggedIn = verified;
-        state.isTokenThere = Boolean(verified && action.payload?.token);
-        state.message =
-          action.payload?.message ||
-          "User Created. Verification code sent to email.";
+        state.loggedIn = Boolean(token || userObj);
+        state.isTokenThere = Boolean(token);
+        state.message = action.payload?.message || "Google sign-in successful";
+
+        syncAuthStorage(token, resolvedRole, userObj);
+      })
+      .addCase(googleAuthUser.rejected, (state, action) => {
+        state.isLoading = false;
+        state.isError = true;
+        state.isSuccess = false;
+        state.loggedIn = false;
+        state.isTokenThere = false;
+        state.message = extractErrorMessage(
+          action.payload,
+          "Google sign-in failed"
+        );
+      })
+
+      // --- Register ---
+      .addCase(registerUser.pending, (state) => {
+        state.isLoading = true;
+        state.isError = false;
+        state.isSuccess = false;
+        state.message = "Registering you...";
+      })
+      .addCase(registerUser.fulfilled, (state, action) => {
+        const userObj = action.payload?.user || null;
+        const token = action.payload?.token || "";
+        const resolvedRole = String(
+          action.payload?.role || userObj?.role || state.role || "student"
+        ).toLowerCase();
+
+        state.isLoading = false;
+        state.isError = false;
+        state.isSuccess = true;
+        state.user = userObj;
+        state.role = resolvedRole;
+        state.loggedIn = Boolean(token || userObj);
+        state.isTokenThere = Boolean(token);
+        state.message = action.payload?.message || "User created successfully.";
+
+        if (token) {
+          syncAuthStorage(token, resolvedRole, userObj);
+        }
       })
       .addCase(registerUser.rejected, (state, action) => {
         state.isLoading = false;
         state.isError = true;
         state.isSuccess = false;
         state.loggedIn = false;
-        state.message = action.payload;
+        state.message = extractErrorMessage(
+          action.payload,
+          "Registration failed"
+        );
       })
 
-      // Get User Profile
+      // --- Send Verification Email ---
+      .addCase(sendVerificationEmail.pending, (state) => {
+        state.verificationLoading = true;
+        state.verificationError = "";
+        state.verificationMessage = "";
+      })
+      .addCase(sendVerificationEmail.fulfilled, (state, action) => {
+        state.verificationLoading = false;
+        state.verificationSent = true;
+        state.verificationError = "";
+        state.verificationMessage =
+          action.payload?.message ||
+          "Verification email sent. Please check your inbox.";
+      })
+      .addCase(sendVerificationEmail.rejected, (state, action) => {
+        state.verificationLoading = false;
+        state.verificationError = extractErrorMessage(
+          action.payload,
+          "Failed to send verification email"
+        );
+      })
+
+      // --- Verify Email Token ---
+      .addCase(verifyEmailToken.pending, (state) => {
+        state.verificationLoading = true;
+        state.verificationError = "";
+        state.verificationMessage = "";
+      })
+      .addCase(verifyEmailToken.fulfilled, (state, action) => {
+        state.verificationLoading = false;
+        state.verificationSent = false;
+        state.verificationError = "";
+        state.verificationMessage =
+          action.payload?.message || "Email verified successfully.";
+
+        const updatedUser = state.user
+          ? { ...state.user, isVerified: true }
+          : { isVerified: true };
+        state.user = updatedUser;
+
+        if (typeof window !== "undefined") {
+          try {
+            const raw = localStorage.getItem("user");
+            const parsed = raw ? JSON.parse(raw) : {};
+            localStorage.setItem(
+              "user",
+              JSON.stringify({ ...parsed, ...updatedUser, isVerified: true })
+            );
+          } catch (_) {}
+        }
+      })
+      .addCase(verifyEmailToken.rejected, (state, action) => {
+        state.verificationLoading = false;
+        state.verificationError = extractErrorMessage(
+          action.payload,
+          "Verification link is invalid or expired"
+        );
+      })
+
+      // --- Logout ---
+      .addCase(logoutUser.fulfilled, () => {
+        clearAuthStorage();
+        return { ...initialState };
+      })
+      .addCase(logoutUser.rejected, () => {
+        clearAuthStorage();
+        return { ...initialState };
+      })
+
+      // --- Get User Profile ---
       .addCase(getAboutUser.pending, (state) => {
         state.isError = false;
       })
       .addCase(getAboutUser.fulfilled, (state, action) => {
         const profile = action.payload?.profile || null;
-        const userObj = profile?.userId || state.user || null;
-        const verified = userObj?.isVerified !== false;
-        const resolvedRole =
-          userObj?.role ||
-          profile?.role ||
-          state.role ||
-          "student";
+        const incomingUser = action.payload?.user || profile?.userId || null;
+        const mergedUser = incomingUser
+          ? {
+              ...(state.user || {}),
+              ...incomingUser,
+              isVerified:
+                typeof incomingUser?.isVerified === "boolean"
+                  ? incomingUser.isVerified
+                  : Boolean(state.user?.isVerified),
+            }
+          : state.user;
+
+        const resolvedRole = String(
+          mergedUser?.role || profile?.role || state.role || "student"
+        ).toLowerCase();
 
         state.isError = false;
-        state.loggedIn = verified;
-        state.isTokenThere = verified;
+        state.loggedIn = true;
+        state.isTokenThere = true;
         state.profileFetched = true;
         state.profile = profile;
-        state.user = userObj;
+        state.user = mergedUser;
         state.role = resolvedRole;
         state.connections = action.payload?.connections || [];
         state.connectionRequest = action.payload?.connectionRequest || [];
       })
       .addCase(getAboutUser.rejected, (state, action) => {
+        const status = action.payload?.status;
         state.isError = true;
-        state.loggedIn = false;
-        state.isTokenThere = false;
-        state.profileFetched = false;
-        state.user = null;
-        state.profile = null;
-        state.message = action.payload;
-        clearAuthStorage();
+        state.message = extractErrorMessage(
+          action.payload,
+          "Failed to load profile"
+        );
+
+        // Only clear the session on an actual 401 (expired/revoked token)
+        if (status === 401) {
+          state.loggedIn = false;
+          state.isTokenThere = false;
+          state.profileFetched = false;
+          state.user = null;
+          state.profile = null;
+          state.role = "student";
+          state.verificationSent = false;
+          state.verificationError = "";
+          state.verificationMessage = "";
+          clearAuthStorage();
+        }
       })
 
-      // Get All Users
+      // --- Get All Users ---
       .addCase(getAllUsers.fulfilled, (state, action) => {
         state.all_profiles_fetched = true;
         state.all_users = action.payload?.profiles || action.payload || [];
       })
 
-      // Get Incoming Connection Requests
+      // --- Get Incoming Connection Requests ---
       .addCase(getMyConnectionRequests.fulfilled, (state, action) => {
         state.connectionRequest = (action.payload || []).filter(
           (req) => !req.status_accepted
         );
       })
       .addCase(getMyConnectionRequests.rejected, (state, action) => {
-        state.message = action.payload;
+        state.message = extractErrorMessage(
+          action.payload,
+          "Failed to fetch connection requests"
+        );
       })
 
-      // Accept / Ignore Connection Request
+      // --- Accept / Ignore Connection Request ---
       .addCase(acceptConnectionRequest.fulfilled, (state, action) => {
         state.connectionRequest = state.connectionRequest.filter(
           (req) => req._id !== action.payload.requestId
@@ -193,12 +349,7 @@ const authSlice = createSlice({
   },
 });
 
-export const {
-  reset,
-  handleLoginUser,
-  emptyMessage,
-  setTokenIsThere,
-  setTokenIsNotThere,
-} = authSlice.actions;
+export const { reset, emptyMessage, setTokenIsThere, setTokenIsNotThere } =
+  authSlice.actions;
 
 export default authSlice.reducer;

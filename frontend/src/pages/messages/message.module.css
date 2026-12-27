@@ -1,3 +1,4 @@
+/* Two-column messaging layout: connections sidebar on the left, active chat on the right */
 .container {
   display: grid;
   grid-template-columns: 320px 1fr;
@@ -8,6 +9,7 @@
   background-color: #f4f2ee; /* LinkedIn warm light-gray canvas */
 }
 
+/* Left sidebar card holding the conversations list */
 .sidebar {
   border: 1px solid #e0dfdc;
   border-radius: 12px;
@@ -36,6 +38,7 @@
   line-height: 1.45;
 }
 
+/* Scrollable list of connection threads */
 .conversationList {
   display: flex;
   flex-direction: column;
@@ -59,6 +62,7 @@
   background: #f3f2ef;
 }
 
+/* Highlight the currently open chat */
 .conversationItemActive {
   background: #edf3f8;
   border-color: #c7d9ea;
@@ -83,6 +87,7 @@
   line-height: 1.1;
 }
 
+/* Single-line truncated preview of the latest message */
 .conversationPreview {
   font-size: 0.8rem;
   color: rgba(0, 0, 0, 0.6);
@@ -92,6 +97,7 @@
   text-overflow: ellipsis;
 }
 
+/* Right main chat card */
 .chatPane {
   border: 1px solid #e0dfdc;
   border-radius: 12px;
@@ -104,6 +110,7 @@
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.04);
 }
 
+/* Centered prompt shown before selecting a user */
 .placeholderState {
   margin: auto;
   color: rgba(0, 0, 0, 0.6);
@@ -126,6 +133,7 @@
   font-size: 0.82rem;
 }
 
+/* Inline alert banner for send/delete/socket errors */
 .errorText {
   background: #fef2f2;
   border: 1px solid #fecaca;
@@ -136,6 +144,7 @@
   margin-bottom: 0.6rem;
 }
 
+/* Scrollable thread area */
 .messageList {
   flex: 1;
   overflow-y: auto;
@@ -158,6 +167,7 @@
   transition: transform 0.12s ease;
 }
 
+/* Outgoing messages aligned right in brand blue */
 .messageMine {
   align-self: flex-end;
   background: #0a66c2;
@@ -165,6 +175,7 @@
   border-bottom-right-radius: 4px;
 }
 
+/* Incoming messages aligned left in light gray */
 .messageTheirs {
   align-self: flex-start;
   background: #f3f2ef;
@@ -173,6 +184,7 @@
   border-bottom-left-radius: 4px;
 }
 
+/* Bottom composer bar */
 .inputForm {
   display: flex;
   align-items: center;
@@ -224,6 +236,7 @@
   transform: scale(0.98);
 }
 
+/* Mobile: stack sidebar above chat and widen bubbles */
 @media (max-width: 768px) {
   .container {
     grid-template-columns: 1fr;

@@ -6,6 +6,7 @@ import styles from './styles.module.css';
 const DEFAULT_AVATAR =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='32' fill='%23e2e8f0'/%3E%3Ccircle cx='32' cy='24' r='11' fill='%2394a3b8'/%3E%3Cpath d='M12 55c3.5-10 11.5-15 20-15s16.5 5 20 15' fill='%2394a3b8'/%3E%3C/svg%3E";
 
+// Normalize stored avatar filenames/paths and fall back to inline SVG on empty values
 const buildAvatarUrl = (raw) => {
   if (!raw) return DEFAULT_AVATAR;
   const trimmed = String(raw).trim();
@@ -50,6 +51,7 @@ export default function SuggestedUser() {
       const sentRequests = sentRes.data?.connections || sentRes.data || [];
       const incomingRequests = incomingRes.data?.connections || incomingRes.data || [];
 
+      // Exclude users who already have an outgoing or incoming request with the viewer
       const excludedIds = new Set();
       sentRequests.forEach((req) => {
         const connId = req.connectionId?._id || req.connectionId?.id || req.connectionId;
@@ -74,6 +76,7 @@ export default function SuggestedUser() {
     }
   };
 
+  // Optimistically remove the candidate; roll back only if auth rejects the request
   const handleConnect = async (userItem) => {
     const targetUserId = userItem?.userId?._id || userItem?._id || userItem?.userId;
     if (!targetUserId) {
