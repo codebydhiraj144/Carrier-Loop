@@ -9,19 +9,23 @@ export default function Home() {
 
   return (
     <UserLayout>
-      {/* Page metadata */}
       <Head>
-        <title>ProConnect</title>
-        <meta name="description" content="A True social media platform" />
+        <title>CareerLoop</title>
+        <meta
+          name="description"
+          content="A social and career network built on real profiles, direct hiring, and no bluffs."
+        />
       </Head>
 
-      {/* Landing hero container */}
       <div className={styles.container}>
         <div className={styles.mainContainer}>
-          {/* Value proposition and primary CTA */}
           <div className={styles.mainContainer__left}>
-            <p>connect with your friends without exaggeration</p>
-            <p>A True social media platform, with stories no blufs !</p>
+            <h1 className={styles.heroTitle}>
+              Connect with real people, without the hype
+            </h1>
+            <p className={styles.heroSubtitle}>
+              A social and career network built on real profiles, direct hiring, and no bluffs.
+            </p>
 
             <button
               type="button"
@@ -30,16 +34,23 @@ export default function Home() {
             >
               Join Now
             </button>
+
+            <div className={styles.proofRow}>
+              <span className={styles.proofChip}>Real Profiles</span>
+              <span className={styles.proofChip}>Direct Hiring</span>
+              <span className={styles.proofChip}>PDF Resumes</span>
+            </div>
           </div>
 
-          {/* Hero illustration */}
           <div className={styles.mainContainer__right}>
             <Image
               src="/images/logo.png"
               alt="connecting people illustration"
               width={500}
               height={400}
+              sizes="(max-width: 768px) 92vw, 500px"
               priority
+              className={styles.heroImage}
             />
           </div>
         </div>
