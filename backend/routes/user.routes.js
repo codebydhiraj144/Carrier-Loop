@@ -2,16 +2,17 @@ import multer from "multer";
 import path from "path";
 import fs from "fs";
 import crypto from "crypto";
+import { fileURLToPath } from "url";
 import { Router } from "express";
 import { requireAuth } from "../middleware/auth.js";
 import {
   register,
   login,
-  googleAuth, // Verifies Google ID token + email_verified on backend
-  sendVerificationEmail, // Sends/resends Brevo email verification link
-  verifyEmail, // Validates hashed token, sets isVerified = true
-  forgotPassword, // Sends one-time password reset link
-  resetPassword, // Validates reset token, updates password, revokes old JWTs
+  googleAuth,
+  sendVerificationEmail,
+  verifyEmail,
+  forgotPassword,
+  resetPassword,
   logout,
   uploadprofilepicture,
   update_profile_picture,
@@ -31,7 +32,10 @@ import {
 
 const router = Router();
 
-const uploadsDir = path.resolve(process.cwd(), "uploads");
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const uploadsDir = path.resolve(__dirname, "../uploads");
+
 if (!fs.existsSync(uploadsDir)) {
   fs.mkdirSync(uploadsDir, { recursive: true });
 }

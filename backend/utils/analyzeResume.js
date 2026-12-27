@@ -2,18 +2,23 @@ import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import zlib from "zlib";
+import { fileURLToPath } from "url";
 import { createRequire } from "module";
 
 const require = createRequire(import.meta.url);
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const UPLOADS_ROOT = path.resolve(__dirname, "../uploads");
+const MAX_INFLATED_STREAM_BYTES = 2 * 1024 * 1024;
 
 // Clamp resume paths inside uploads/ to prevent path traversal
 function resolveResumeFilePath(resumeUrl) {
   if (!resumeUrl) return null;
   const cleanRel = String(resumeUrl).replace(/^\/+/, "");
-  const candidate = path.resolve(process.cwd(), cleanRel);
-  const uploadsRoot = path.resolve(process.cwd(), "uploads");
+  const relativeUnderUploads = cleanRel.replace(/^uploads\/+/i, "");
+  const candidate = path.resolve(UPLOADS_ROOT, relativeUnderUploads);
 
-  if (!candidate.startsWith(uploadsRoot + path.sep)) {
+  if (!candidate.startsWith(UPLOADS_ROOT + path.sep)) {
     return null;
   }
   return fs.existsSync(candidate) ? candidate : null;
@@ -56,16 +61,16 @@ function extractCompressedAndRawUris(buffer) {
   const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
   let match;
   let streamCount = 0;
-  // Cap inflated streams to avoid decompression bombs on malformed PDFs
+  // Cap both stream count and inflated byte size to guard against decompression bombs
   while ((match = streamRegex.exec(raw)) !== null && streamCount < 150) {
     streamCount += 1;
     try {
-      const inflated = zlib
-        .inflateSync(Buffer.from(match[1], "latin1"))
-        .toString("latin1");
-      addMatches(inflated);
+      const inflated = zlib.inflateSync(Buffer.from(match[1], "latin1"), {
+        maxOutputLength: MAX_INFLATED_STREAM_BYTES,
+      });
+      addMatches(inflated.toString("latin1"));
     } catch (_) {
-      // Non-zlib stream
+      // Non-zlib stream or exceeded output cap
     }
   }
 
@@ -136,7 +141,7 @@ function hasSkillMatch(corpus, skill) {
   });
 }
 
-// Hash resume + job requirements so cached hybrid analyses invalidate on edits
+// Hash resume + job requirements so cached analyses invalidate on edits
 function computeResumeHash(buffer, job) {
   const hash = crypto.createHash("sha256");
   hash.update(buffer);
@@ -358,14 +363,14 @@ export async function analyzeResumeAgainstJob(resumeUrl, job, options = {}) {
   const buffer = await fs.promises.readFile(filePath);
   const resumeHash = computeResumeHash(buffer, job);
 
-  // Reuse cached hybrid result when neither the resume nor job requirements changed
+  // Reuse cached analysis when neither the resume nor job requirements changed
   const prev = options?.previousAnalysis;
   if (
     !options?.force &&
     prev &&
     prev.resumeHash === resumeHash &&
     prev.matchScore !== null &&
-    prev.mode === "hybrid"
+    (prev.mode === "hybrid" || prev.mode === "deterministic")
   ) {
     return {
       ...prev,
@@ -402,8 +407,8 @@ export async function analyzeResumeAgainstJob(resumeUrl, job, options = {}) {
     }
   }
 
-  const hasGithub = /github\.com\/[a-z0-9_-]+/i.test(linkCorpus);
-  const hasLinkedin = /linkedin\.com\/(in|company)\/[a-z0-9_-]+/i.test(
+  const hasGithub = /github\.com\/[a-z0-9._-]+/i.test(linkCorpus);
+  const hasLinkedin = /linkedin\.com\/(in|company)\/[a-z0-9._-]+/i.test(
     linkCorpus
   );
 

@@ -1,7 +1,6 @@
 import { createAsyncThunk } from "@reduxjs/toolkit";
 import { clientServer } from "@/config";
 
-// Flatten Axios/network errors into a consistent payload for Redux reducers
 const normalizeError = (err) => {
   const status = err?.response?.status ?? err?.status;
   const data = err?.response?.data;
@@ -19,7 +18,6 @@ const normalizeError = (err) => {
   return { status, message: err?.message || "Network error" };
 };
 
-// Safely persist auth metadata in localStorage (ignores quota/privacy errors)
 const persistAuthSession = ({ token, role, user }) => {
   if (typeof window === "undefined") return;
   try {
@@ -35,7 +33,6 @@ const persistAuthSession = ({ token, role, user }) => {
   } catch (_) {}
 };
 
-// Sync isVerified flag onto persisted user object without overwriting other fields
 const persistVerifiedUser = () => {
   if (typeof window === "undefined") return;
   try {
@@ -51,7 +48,6 @@ const persistVerifiedUser = () => {
   } catch (_) {}
 };
 
-// Clear client-side session artifacts after logout or expired token handling
 const clearAuthSession = () => {
   if (typeof window === "undefined") return;
   try {
@@ -65,7 +61,7 @@ export const loginUser = createAsyncThunk(
   "user/login",
   async (user, thunkAPI) => {
     try {
-      const email = String(user?.email || "").trim();
+      const email = String(user?.email || "").trim().toLowerCase();
       const password = user?.password || "";
 
       const response = await clientServer.post("/login", {
@@ -100,10 +96,9 @@ export const loginUser = createAsyncThunk(
     }
   },
   {
-    // Block duplicate login dispatches while a request is already in flight
     condition: (_, { getState }) => {
       const auth = getState()?.auth;
-      return !auth?.isLoading;
+      return !auth?.loginLoading && !auth?.isLoading;
     },
   }
 );
@@ -147,7 +142,7 @@ export const googleAuthUser = createAsyncThunk(
   {
     condition: (_, { getState }) => {
       const auth = getState()?.auth;
-      return !auth?.isLoading;
+      return !auth?.googleLoading;
     },
   }
 );
@@ -160,9 +155,9 @@ export const registerUser = createAsyncThunk(
 
       const response = await clientServer.post("/register", {
         name: String(user.name || "").trim(),
-        email: String(user.email || "").trim(),
+        email: String(user.email || "").trim().toLowerCase(),
         password: user.password,
-        username: String(user.username || "").trim(),
+        username: String(user.username || "").trim().toLowerCase(),
         role: requestedRole,
         companyName:
           requestedRole === "recruiter"
@@ -189,7 +184,7 @@ export const registerUser = createAsyncThunk(
   {
     condition: (_, { getState }) => {
       const auth = getState()?.auth;
-      return !auth?.isLoading;
+      return !auth?.registerLoading;
     },
   }
 );
@@ -209,8 +204,14 @@ export const sendVerificationEmail = createAsyncThunk(
 export const verifyEmailToken = createAsyncThunk(
   "user/verifyEmailToken",
   async (token, thunkAPI) => {
+    const cleanToken = String(token || "").trim();
+    if (!cleanToken) {
+      return thunkAPI.rejectWithValue({
+        message: "Verification token is required.",
+      });
+    }
+
     try {
-      const cleanToken = String(token || "").trim();
       const response = await clientServer.get("/verify-email", {
         params: { token: cleanToken },
       });
@@ -251,7 +252,11 @@ export const getAboutUser = createAsyncThunk(
       }
       return thunkAPI.fulfillWithValue(data);
     } catch (err) {
-      return thunkAPI.rejectWithValue(normalizeError(err));
+      const normalized = normalizeError(err);
+      if (normalized.status === 401 || normalized.status === 403) {
+        clearAuthSession();
+      }
+      return thunkAPI.rejectWithValue(normalized);
     }
   }
 );
@@ -280,7 +285,6 @@ export const getMyConnectionRequests = createAsyncThunk(
   }
 );
 
-// Return requestId/action_type so the reducer can update the pending list without refetching
 export const acceptConnectionRequest = createAsyncThunk(
   "user/acceptConnectionRequest",
   async ({ requestId, action_type }, thunkAPI) => {

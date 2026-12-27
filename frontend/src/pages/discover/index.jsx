@@ -29,6 +29,13 @@ function resolveAvatarUrl(value) {
   return `${base}/uploads/${encodeURI(clean)}`
 }
 
+function resolveUserId(entry) {
+  const userInfo = entry?.userId || entry || {}
+  return String(
+    userInfo._id || userInfo.id || entry?._id || entry?.userId || ''
+  ).trim()
+}
+
 // Show only 4 cards at first so the page stays compact
 const PREVIEW_LIMIT = 4
 
@@ -40,8 +47,8 @@ export default function Discoverpage() {
   const [searchTerm, setSearchTerm] = useState('')
   const [showAllDiscover, setShowAllDiscover] = useState(false)
   const [showAllSuggestions, setShowAllSuggestions] = useState(false)
-  const [connectionMap, setConnectionMap] = useState({}) // Tracks status per userId
-  const [sendingIds, setSendingIds] = useState({}) // Prevents double-clicking Connect
+  const [connectionMap, setConnectionMap] = useState({})
+  const [sendingIds, setSendingIds] = useState({})
   const [feedbackError, setFeedbackError] = useState('')
 
   // Load all users once when the page opens
@@ -56,6 +63,7 @@ export default function Discoverpage() {
     const candidate =
       authState.user?.userId?._id ||
       authState.user?._id ||
+      authState.user?.id ||
       authState.user?.userId ||
       authState.profile?.userId?._id ||
       authState.profile?.userId ||
@@ -96,8 +104,11 @@ export default function Discoverpage() {
             req.userId?._id || req.userId?.id || req.userId || ''
           ).trim()
           if (!senderId) return
-          nextMap[senderId] =
-            req.status_accepted === true ? 'Connected' : 'Accept Request'
+          if (req.status_accepted === true) {
+            nextMap[senderId] = 'Connected'
+          } else if (nextMap[senderId] !== 'Connected') {
+            nextMap[senderId] = 'Accept Request'
+          }
         })
 
         setConnectionMap(nextMap)
@@ -163,13 +174,18 @@ export default function Discoverpage() {
     }
   }
 
-  // Everyone except the currently logged-in user
+  // Deduplicated members excluding the currently logged-in user
   const allOtherUsers = useMemo(() => {
-    return (authState.all_users || []).filter((item) => {
-      const userInfo = item.userId || item
-      const id = String(userInfo._id || item._id || item.userId || '').trim()
-      return id && id !== currentLoggedInId
-    })
+    const seen = new Set()
+    const unique = []
+
+    for (const item of authState.all_users || []) {
+      const id = resolveUserId(item)
+      if (!id || id === currentLoggedInId || seen.has(id)) continue
+      seen.add(id)
+      unique.push(item)
+    }
+    return unique
   }, [authState.all_users, currentLoggedInId])
 
   // Filter users by name, username, headline/bio, or skills
@@ -223,14 +239,10 @@ export default function Discoverpage() {
     }
 
     return allOtherUsers
-      .filter((item) => {
-        const userInfo = item.userId || item
-        const id = String(userInfo._id || item._id || item.userId || '').trim()
-        return connectionMap[id] !== 'Connected'
-      })
+      .filter((item) => connectionMap[resolveUserId(item)] !== 'Connected')
       .sort((a, b) => {
-        const idA = String((a.userId || a)._id || a._id || a.userId || '').trim()
-        const idB = String((b.userId || b)._id || b._id || b.userId || '').trim()
+        const idA = resolveUserId(a)
+        const idB = resolveUserId(b)
         return rank(connectionMap[idA]) - rank(connectionMap[idB])
       })
   }, [allOtherUsers, connectionMap])
@@ -263,6 +275,7 @@ export default function Discoverpage() {
               <span>{feedbackError}</span>
               <button
                 type="button"
+                aria-label="Dismiss error"
                 onClick={() => setFeedbackError('')}
                 style={{
                   background: 'none',
@@ -295,22 +308,47 @@ export default function Discoverpage() {
               )}
             </div>
 
-            <input
-              type="text"
-              placeholder="Search"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className={styles.searchInput}
-            />
+            <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+              <input
+                type="text"
+                aria-label="Search members by name, role, or skills"
+                placeholder="Search by name, role, or skills..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className={styles.searchInput}
+                style={searchTerm ? { paddingRight: '38px' } : undefined}
+              />
+              {searchTerm && (
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  onClick={() => setSearchTerm('')}
+                  style={{
+                    position: 'absolute',
+                    right: '12px',
+                    background: 'none',
+                    border: 'none',
+                    color: '#64748b',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  ✕
+                </button>
+              )}
+            </div>
 
             <div className={styles.allUserProfile}>
-              {authState.all_profiles_fetched && filteredUsers.length === 0 ? (
+              {!authState.all_profiles_fetched && allOtherUsers.length === 0 ? (
+                <p className={styles.emptyState}>Loading professionals...</p>
+              ) : filteredUsers.length === 0 ? (
                 <p className={styles.emptyState}>
                   No professionals found matching &ldquo;{searchTerm}&rdquo;
                 </p>
               ) : (
                 visibleDiscoverUsers.map((user) => {
                   const userInfo = user.userId || user
+                  const userId = resolveUserId(user)
                   const pic =
                     userInfo.profilepicture ||
                     userInfo.profilePicture ||
@@ -318,7 +356,7 @@ export default function Discoverpage() {
 
                   return (
                     <div
-                      key={user._id || userInfo._id}
+                      key={userId}
                       className={styles.userCard}
                       onClick={(e) => handleProfileClick(e, userInfo)}
                     >
@@ -380,9 +418,7 @@ export default function Discoverpage() {
               <div className={styles.allUserProfile}>
                 {visibleSuggestions.map((user) => {
                   const userInfo = user.userId || user
-                  const targetId = String(
-                    userInfo._id || user._id || user.userId || ''
-                  ).trim()
+                  const targetId = resolveUserId(user)
                   const pic =
                     userInfo.profilepicture ||
                     userInfo.profilePicture ||
@@ -394,7 +430,7 @@ export default function Discoverpage() {
 
                   return (
                     <div
-                      key={`pymk-${user._id || targetId}`}
+                      key={`pymk-${targetId}`}
                       className={styles.userCard}
                       onClick={(e) => handleProfileClick(e, userInfo)}
                     >

@@ -1,12 +1,15 @@
 import fs from "fs";
 import path from "path";
+import { fileURLToPath } from "url";
 import mongoose from "mongoose";
 import Application from "../models/application.model.js";
 import Job from "../models/job.model.js";
 import { createNotification } from "../utils/createNotification.js";
 import { analyzeResumeAgainstJob } from "../utils/analyzeResume.js";
 
-const RESUMES_ROOT = path.resolve(process.cwd(), "uploads", "resumes");
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const RESUMES_ROOT = path.resolve(__dirname, "../uploads/resumes");
 const ALLOWED_STATUSES = new Set(["Applied", "Shortlisted", "Rejected"]);
 
 const isValidId = (id) => mongoose.Types.ObjectId.isValid(id);
@@ -67,7 +70,7 @@ export const applyToJob = async (req, res) => {
       });
     }
 
-    // Soft gate (Option 1): allow browsing & login, require verified email to apply
+    // Soft gate: allow browsing & login, require verified email to apply
     if (!req.user?.isVerified) {
       await safeUnlink(uploadedDiskPath);
       return res.status(403).json({
@@ -125,9 +128,14 @@ export const applyToJob = async (req, res) => {
 
     if (req.file) {
       uploadedResumeUrl = `/uploads/resumes/${req.file.filename}`;
-      uploadedResumeName = path.basename(req.file.originalname || req.file.filename);
+      uploadedResumeName = path.basename(
+        req.file.originalname || req.file.filename
+      );
     } else if (req.body?.useProfileResume === "true" || req.body?.resumeUrl) {
-      uploadedResumeUrl = sanitizeResumeUrl(req.body?.resumeUrl, req.user.username);
+      uploadedResumeUrl = sanitizeResumeUrl(
+        req.body?.resumeUrl,
+        req.user.username
+      );
       uploadedResumeName = "CareerLoop Resume";
     }
 
@@ -164,7 +172,7 @@ export const applyToJob = async (req, res) => {
         .status(409)
         .json({ message: "You have already applied to this job" });
     }
-    return res.status(500).json({ message: error.message });
+    return res.status(500).json({ message: "Internal server error" });
   }
 };
 
@@ -198,7 +206,7 @@ export const getMyApplications = async (req, res) => {
     });
   } catch (error) {
     console.error("getMyApplications error:", error);
-    return res.status(500).json({ message: error.message });
+    return res.status(500).json({ message: "Internal server error" });
   }
 };
 
@@ -230,7 +238,10 @@ export const getJobApplicants = async (req, res) => {
 
     const [applications, total] = await Promise.all([
       Application.find(filter)
-        .populate("applicantId", "name username email profilepicture")
+        .populate(
+          "applicantId",
+          "name username email profilepicture isVerified"
+        )
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(limit),
@@ -243,7 +254,7 @@ export const getJobApplicants = async (req, res) => {
     });
   } catch (error) {
     console.error("getJobApplicants error:", error);
-    return res.status(500).json({ message: error.message });
+    return res.status(500).json({ message: "Internal server error" });
   }
 };
 
@@ -255,7 +266,9 @@ export const markApplicationRead = async (req, res) => {
 
     const { applicationId } = req.params;
     if (!isValidId(applicationId)) {
-      return res.status(400).json({ message: "Valid Application ID is required" });
+      return res
+        .status(400)
+        .json({ message: "Valid Application ID is required" });
     }
 
     const application = await Application.findById(applicationId);
@@ -292,7 +305,7 @@ export const markApplicationRead = async (req, res) => {
     });
   } catch (error) {
     console.error("markApplicationRead error:", error);
-    return res.status(500).json({ message: error.message });
+    return res.status(500).json({ message: "Internal server error" });
   }
 };
 
@@ -307,7 +320,10 @@ export const getRecruiterApplications = async (req, res) => {
 
     const [applications, total, unreadTotal, jobCounts] = await Promise.all([
       Application.find(filter)
-        .populate("applicantId", "name username email profilepicture")
+        .populate(
+          "applicantId",
+          "name username email profilepicture isVerified"
+        )
         .populate("jobId", "title company location jobType")
         .sort({ createdAt: -1 })
         .skip(skip)
@@ -348,7 +364,7 @@ export const getRecruiterApplications = async (req, res) => {
     });
   } catch (error) {
     console.error("getRecruiterApplications error:", error);
-    return res.status(500).json({ message: error.message });
+    return res.status(500).json({ message: "Internal server error" });
   }
 };
 
@@ -362,7 +378,9 @@ export const updateApplicationStatus = async (req, res) => {
     const { status } = req.body;
 
     if (!isValidId(applicationId)) {
-      return res.status(400).json({ message: "Valid Application ID is required" });
+      return res
+        .status(400)
+        .json({ message: "Valid Application ID is required" });
     }
 
     if (!ALLOWED_STATUSES.has(status)) {
@@ -410,7 +428,7 @@ export const updateApplicationStatus = async (req, res) => {
     });
   } catch (error) {
     console.error("updateApplicationStatus error:", error);
-    return res.status(500).json({ message: error.message });
+    return res.status(500).json({ message: "Internal server error" });
   }
 };
 
@@ -423,7 +441,9 @@ export const analyzeApplicationResume = async (req, res) => {
 
     const { applicationId } = req.params;
     if (!isValidId(applicationId)) {
-      return res.status(400).json({ message: "Valid Application ID is required" });
+      return res
+        .status(400)
+        .json({ message: "Valid Application ID is required" });
     }
 
     const force = req.query?.force === "true" || req.body?.force === true;
@@ -472,7 +492,7 @@ export const analyzeApplicationResume = async (req, res) => {
     });
   } catch (error) {
     console.error("analyzeApplicationResume error:", error);
-    return res.status(500).json({ message: error.message });
+    return res.status(500).json({ message: "Internal server error" });
   }
 };
 
@@ -481,7 +501,9 @@ export const downloadApplicationResume = async (req, res) => {
   try {
     const { applicationId } = req.params;
     if (!isValidId(applicationId)) {
-      return res.status(400).json({ message: "Valid Application ID is required" });
+      return res
+        .status(400)
+        .json({ message: "Valid Application ID is required" });
     }
 
     const application = await Application.findById(applicationId);
@@ -491,7 +513,8 @@ export const downloadApplicationResume = async (req, res) => {
 
     const userId = req.user._id.toString();
     const isRecruiter =
-      isRecruiterRole(req.user) && application.recruiterId?.toString() === userId;
+      isRecruiterRole(req.user) &&
+      application.recruiterId?.toString() === userId;
     const isApplicant = application.applicantId?.toString() === userId;
     const isAdmin = String(req.user.role || "").toLowerCase() === "admin";
 
@@ -534,6 +557,6 @@ export const downloadApplicationResume = async (req, res) => {
     });
   } catch (error) {
     console.error("downloadApplicationResume error:", error);
-    return res.status(500).json({ message: error.message });
+    return res.status(500).json({ message: "Internal server error" });
   }
 };

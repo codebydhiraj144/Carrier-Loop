@@ -10,9 +10,11 @@ const cleanedUrl = extractedUrl
   .replace(/[[\]()'"`]/g, "")
   .replace(/\/+$/, "");
 
+const isLocalHost = /^(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(cleanedUrl);
+
 export const BASE_URL = /^https?:\/\//i.test(cleanedUrl)
   ? cleanedUrl
-  : `https://${cleanedUrl}`;
+  : `${isLocalHost ? "http" : "https"}://${cleanedUrl}`;
 
 // Send httpOnly cookies alongside Bearer tokens so cross-site/cookie auth both work
 export const clientServer = axios.create({
@@ -29,8 +31,29 @@ const AUTH_PATHS = [
   "/verify-email",
 ];
 
-// Attach the stored JWT on client requests (SSR-safe check for window)
+let lastUnauthorizedDispatch = 0;
+const UNAUTHORIZED_COOLDOWN_MS = 1000;
+
+const isAuthEndpoint = (url = "") => {
+  try {
+    const pathname = new URL(url, BASE_URL).pathname;
+    return AUTH_PATHS.some(
+      (path) => pathname === path || pathname.endsWith(path)
+    );
+  } catch {
+    return AUTH_PATHS.some((path) => url.includes(path));
+  }
+};
+
+// Attach the stored JWT on client requests and let FormData set its own boundary
 clientServer.interceptors.request.use((config) => {
+  if (typeof FormData !== "undefined" && config.data instanceof FormData) {
+    if (config.headers) {
+      delete config.headers["Content-Type"];
+      delete config.headers["content-type"];
+    }
+  }
+
   if (typeof window !== "undefined") {
     try {
       const token = localStorage.getItem("token");
@@ -43,12 +66,12 @@ clientServer.interceptors.request.use((config) => {
   return config;
 });
 
-// Clear stale client session state on 401 and notify app shells to redirect/reset Redux
+// Clear stale client session state on 401 and notify app shells (deduped)
 clientServer.interceptors.response.use(
   (response) => response,
   (error) => {
     const requestUrl = String(error?.config?.url || "");
-    const isAuthRequest = AUTH_PATHS.some((path) => requestUrl.includes(path));
+    const isAuthRequest = isAuthEndpoint(requestUrl);
 
     if (
       error?.response?.status === 401 &&
@@ -60,7 +83,12 @@ clientServer.interceptors.response.use(
         localStorage.removeItem("role");
         localStorage.removeItem("user");
       } catch (_) {}
-      window.dispatchEvent(new Event("auth:unauthorized"));
+
+      const now = Date.now();
+      if (now - lastUnauthorizedDispatch > UNAUTHORIZED_COOLDOWN_MS) {
+        lastUnauthorizedDispatch = now;
+        window.dispatchEvent(new Event("auth:unauthorized"));
+      }
     }
     return Promise.reject(error);
   }

@@ -21,9 +21,10 @@ const normalizeError = (error, fallbackMessage) => {
 // Bookmark or unbookmark a job on the server; reducer syncs the savedJobs list
 export const toggleSavedJob = createAsyncThunk(
   "job/toggleSavedJob",
-  async ({ jobId } = {}, thunkAPI) => {
+  async (input = {}, thunkAPI) => {
     try {
-      const cleanJobId = String(jobId || "").trim();
+      const rawJobId = typeof input === "string" ? input : input?.jobId;
+      const cleanJobId = String(rawJobId || "").trim();
       if (!cleanJobId) {
         return thunkAPI.rejectWithValue({
           status: 400,
@@ -34,12 +35,38 @@ export const toggleSavedJob = createAsyncThunk(
       const response = await clientServer.post("/toggle_saved_job", {
         jobId: cleanJobId,
       });
-      return thunkAPI.fulfillWithValue(response.data);
+
+      const payload =
+        response.data && typeof response.data === "object"
+          ? response.data
+          : { data: response.data };
+
+      return thunkAPI.fulfillWithValue({
+        jobId: cleanJobId,
+        ...payload,
+      });
     } catch (error) {
       return thunkAPI.rejectWithValue(
         normalizeError(error, "Failed to toggle saved job")
       );
     }
+  },
+  {
+    condition: (input, { getState }) => {
+      const rawJobId = typeof input === "string" ? input : input?.jobId;
+      const cleanJobId = String(rawJobId || "").trim();
+      if (!cleanJobId) return true;
+
+      const jobState = getState()?.job;
+      const pendingIds = jobState?.savingJobIds;
+      if (Array.isArray(pendingIds) && pendingIds.includes(cleanJobId)) {
+        return false;
+      }
+      if (pendingIds instanceof Set && pendingIds.has(cleanJobId)) {
+        return false;
+      }
+      return true;
+    },
   }
 );
 
@@ -49,7 +76,21 @@ export const getSavedJobs = createAsyncThunk(
   async (_, thunkAPI) => {
     try {
       const response = await clientServer.get("/get_saved_jobs");
-      return thunkAPI.fulfillWithValue(response.data);
+      const data = response.data;
+
+      if (Array.isArray(data)) {
+        return thunkAPI.fulfillWithValue({ savedJobs: data });
+      }
+      if (data && typeof data === "object") {
+        const savedJobs = Array.isArray(data.savedJobs)
+          ? data.savedJobs
+          : Array.isArray(data.jobs)
+            ? data.jobs
+            : [];
+        return thunkAPI.fulfillWithValue({ ...data, savedJobs });
+      }
+
+      return thunkAPI.fulfillWithValue({ savedJobs: [] });
     } catch (error) {
       return thunkAPI.rejectWithValue(
         normalizeError(error, "Failed to fetch saved jobs")

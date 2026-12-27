@@ -1,8 +1,10 @@
-import React, { useEffect, useState } from 'react';
-import { useRouter } from 'next/router';
-import { useSelector, useDispatch } from 'react-redux';
-import { reset } from '@/config/redux/reducer/AuthReducer';
+import React, { useEffect, useState } from "react";
+import { useRouter } from "next/router";
+import { useSelector, useDispatch } from "react-redux";
+import { reset } from "@/config/redux/reducer/AuthReducer";
 import styles from "./styles.module.css";
+
+const API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL || "").replace(/\/+$/, "");
 
 export default function NavBarComponent() {
   const router = useRouter();
@@ -20,8 +22,21 @@ export default function NavBarComponent() {
     authState?.profileFetched || authState?.loggedIn || hasToken
   );
 
-  // Clear client session state and Redux auth slice before redirecting
-  const handleLogout = () => {
+  // Revoke server session/cookie first, then clear client state before redirecting
+  const handleLogout = async () => {
+    const storedToken =
+      typeof window !== "undefined" ? localStorage.getItem("token") : null;
+
+    try {
+      await fetch(`${API_BASE_URL}/logout`, {
+        method: "POST",
+        credentials: "include",
+        headers: storedToken ? { Authorization: `Bearer ${storedToken}` } : {},
+      });
+    } catch (_) {
+      // Proceed with local cleanup even if the network request fails
+    }
+
     if (typeof window !== "undefined") {
       localStorage.removeItem("token");
       localStorage.removeItem("role");
@@ -35,10 +50,9 @@ export default function NavBarComponent() {
   // Route authenticated users to their role-specific home workspace
   const handleLogoClick = () => {
     if (isAuthenticated) {
-      const role =
-        typeof window !== "undefined"
-          ? localStorage.getItem("role") || authState?.role
-          : authState?.role;
+      const storedRole =
+        typeof window !== "undefined" ? localStorage.getItem("role") : "";
+      const role = String(authState?.role || storedRole || "").toLowerCase();
       router.push(role === "recruiter" ? "/recruiter/dashboard" : "/dashboard");
     } else {
       router.push("/");
@@ -46,14 +60,23 @@ export default function NavBarComponent() {
   };
 
   return (
-    <div className={styles.container}>
-      <div className={styles.navbar}>
-        <h1
-          style={{ cursor: "pointer", margin: 0 }}
+    <header className={styles.container}>
+      <nav className={styles.navbar} aria-label="Primary navigation">
+        <button
+          type="button"
           onClick={handleLogoClick}
+          style={{
+            background: "transparent",
+            border: "none",
+            padding: 0,
+            cursor: "pointer",
+            fontSize: "1.5rem",
+            fontWeight: 700,
+            color: "inherit",
+          }}
         >
           CareerLoop
-        </h1>
+        </button>
 
         <div className={styles.navbarOptionContainer}>
           {isAuthenticated ? (
@@ -71,7 +94,8 @@ export default function NavBarComponent() {
                   display: "inline-flex",
                   alignItems: "center",
                   justifyContent: "center",
-                  color: router.pathname === "/Notifications" ? "#0a66c2" : "#1e293b",
+                  color:
+                    router.pathname === "/Notifications" ? "#0a66c2" : "#1e293b",
                 }}
               >
                 <svg
@@ -90,29 +114,47 @@ export default function NavBarComponent() {
                 </svg>
               </button>
 
-              <p
-                style={{ fontWeight: "bold", cursor: "pointer", margin: 0 }}
+              <button
+                type="button"
                 onClick={() => router.push("/profile")}
+                style={{
+                  background: "transparent",
+                  border: "none",
+                  padding: 0,
+                  fontWeight: "bold",
+                  cursor: "pointer",
+                  color: "inherit",
+                }}
               >
                 Profile
-              </p>
-              <p
-                style={{ fontWeight: "bold", cursor: "pointer", margin: 0, color: "#d9534f" }}
+              </button>
+
+              <button
+                type="button"
                 onClick={handleLogout}
+                style={{
+                  background: "transparent",
+                  border: "none",
+                  padding: 0,
+                  fontWeight: "bold",
+                  cursor: "pointer",
+                  color: "#d9534f",
+                }}
               >
                 Logout
-              </p>
+              </button>
             </div>
           ) : (
-            <div
+            <button
+              type="button"
               onClick={() => router.push("/login")}
               className={styles.buttonJoin}
             >
-              <p style={{ margin: 0 }}>Be a part</p>
-            </div>
+              Be a part
+            </button>
           )}
         </div>
-      </div>
-    </div>
+      </nav>
+    </header>
   );
 }

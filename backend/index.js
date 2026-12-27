@@ -24,6 +24,8 @@ const server = http.createServer(app);
 const PORT = process.env.PORT || 9090;
 const MONGO_URI = process.env.MONGO_URI;
 
+const normalizeOrigin = (value = "") => value.trim().replace(/\/+$/, "");
+
 // Support one or more comma-separated frontend origins (e.g. localhost + Vercel)
 const rawOrigins =
   process.env.CLIENT_ORIGINS ||
@@ -31,14 +33,15 @@ const rawOrigins =
   "http://localhost:3000";
 const allowedOrigins = rawOrigins
   .split(",")
-  .map((o) => o.trim())
+  .map(normalizeOrigin)
   .filter(Boolean);
 
 const isAllowedOrigin = (origin) => {
   if (!origin) return true;
-  if (allowedOrigins.includes(origin)) return true;
+  const cleanOrigin = normalizeOrigin(origin);
+  if (allowedOrigins.includes(cleanOrigin)) return true;
   return /^https:\/\/carrier-loop-[a-z0-9-]+-codebydhiraj144s-projects\.vercel\.app$/i.test(
-    origin
+    cleanOrigin
   );
 };
 
@@ -110,7 +113,13 @@ app.use("/uploads/resumes", (req, res) => {
       "Direct access to resumes is forbidden. Use the authorized resume endpoint.",
   });
 });
-app.use("/uploads", express.static(uploadsDir));
+app.use(
+  "/uploads",
+  express.static(uploadsDir, {
+    dotfiles: "deny",
+    index: false,
+  })
+);
 
 // Feature routers
 app.use(postRoutes);
@@ -129,16 +138,22 @@ app.use((err, req, res, next) => {
   }
   if (err?.code === "LIMIT_FILE_SIZE") {
     return res
-      .status(400)
+      .status(413)
       .json({ message: "Uploaded file is too large (max 5 MB)." });
   }
   if (err?.message?.includes("Only PDF, DOC, and DOCX")) {
     return res.status(400).json({ message: err.message });
   }
+
   const status = err?.status || err?.statusCode || 500;
+  if (status >= 500) {
+    console.error("Unhandled server error:", err);
+    return res.status(status).json({ message: "Internal server error" });
+  }
+
   return res
     .status(status)
-    .json({ message: err?.message || "Internal server error" });
+    .json({ message: err?.message || "Request failed" });
 });
 
 // Attach Socket.IO real-time messaging to the shared HTTP server
@@ -155,6 +170,22 @@ server.on("error", (err) => {
   }
   process.exit(1);
 });
+
+const shutdown = async (signal) => {
+  console.log(`${signal} received. Closing HTTP server and MongoDB connection...`);
+  server.close(async () => {
+    try {
+      await mongoose.connection.close(false);
+      process.exit(0);
+    } catch (err) {
+      console.error("Error closing MongoDB connection:", err.message);
+      process.exit(1);
+    }
+  });
+};
+
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT", () => shutdown("SIGINT"));
 
 const start = async () => {
   try {

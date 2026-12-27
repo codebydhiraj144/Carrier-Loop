@@ -9,6 +9,12 @@ export const store = configureStore({
     post: postReducer,
     job: jobReducer,
   },
+  middleware: (getDefaultMiddleware) =>
+    getDefaultMiddleware({
+      serializableCheck: {
+        ignoredActions: ["post/createPost/pending"],
+      },
+    }),
   devTools: process.env.NODE_ENV !== "production",
 });
 

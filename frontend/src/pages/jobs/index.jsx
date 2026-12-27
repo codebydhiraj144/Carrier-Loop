@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo } from "react";
+import React, { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import { useRouter } from "next/router";
 import { useDispatch, useSelector } from "react-redux";
 import { clientServer } from "@/config";
@@ -139,12 +139,31 @@ export default function JobsBoard() {
     needsVerification: false,
   });
 
+  const jobFetchSeqRef = useRef(0);
+  const closeModalTimerRef = useRef(null);
+
+  const authRole = String(
+    authState?.role ||
+      authState?.user?.role ||
+      authState?.user?.user?.role ||
+      ""
+  ).toLowerCase();
+
   const isRecruiter = String(role || "").toLowerCase() === "recruiter";
 
-  // Read logged-in user's role from localStorage so UI can switch to recruiter preview mode
+  useEffect(() => {
+    return () => {
+      if (closeModalTimerRef.current) {
+        clearTimeout(closeModalTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Sync role from Redux auth state first, falling back to localStorage
   useEffect(() => {
     if (typeof window === "undefined") return;
-    let resolvedRole = String(localStorage.getItem("role") || "").toLowerCase();
+    let resolvedRole =
+      authRole || String(localStorage.getItem("role") || "").toLowerCase();
     if (!resolvedRole) {
       try {
         const parsedUser = JSON.parse(localStorage.getItem("user") || "null");
@@ -157,10 +176,11 @@ export default function JobsBoard() {
     }
     setRole(resolvedRole || "student");
     setRoleLoaded(true);
-  }, []);
+  }, [authRole]);
 
   // Fetch public jobs from the backend using current search and job-type filters
   const fetchJobs = useCallback(async (queryText = "", typeFilter = "All") => {
+    const seq = ++jobFetchSeqRef.current;
     setLoading(true);
     try {
       const res = await clientServer.get("/jobs/all", {
@@ -169,17 +189,21 @@ export default function JobsBoard() {
           jobType: typeFilter !== "All" ? typeFilter : undefined,
         },
       });
-      const list = res.data?.jobs || [];
+      if (seq !== jobFetchSeqRef.current) return;
+      const list = Array.isArray(res.data?.jobs) ? res.data.jobs : [];
       setJobs(list);
       setActiveJobId((prev) =>
         prev && list.some((j) => String(j._id) === String(prev)) ? prev : null
       );
     } catch (err) {
+      if (seq !== jobFetchSeqRef.current) return;
       console.error("Failed to load jobs:", err);
       setJobs([]);
       setActiveJobId(null);
     } finally {
-      setLoading(false);
+      if (seq === jobFetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -187,8 +211,13 @@ export default function JobsBoard() {
   const fetchAppliedJobs = useCallback(async () => {
     try {
       const res = await clientServer.get("/applications/my");
-      setAppliedIds((res.data?.appliedJobIds || []).map(String));
-      setMyApplications(res.data?.applications || []);
+      const rawIds = Array.isArray(res.data?.appliedJobIds)
+        ? res.data.appliedJobIds
+        : [];
+      setAppliedIds(rawIds.map((id) => String(id || "")).filter(Boolean));
+      setMyApplications(
+        Array.isArray(res.data?.applications) ? res.data.applications : []
+      );
     } catch (err) {
       if (err.response?.status === 401) {
         setAppliedIds([]);
@@ -201,10 +230,13 @@ export default function JobsBoard() {
   const fetchSavedJobs = useCallback(async () => {
     try {
       const res = await clientServer.get("/get_saved_jobs");
-      const ids = (res.data?.savedJobs || []).map((item) =>
-        String(item?._id || item)
-      );
-      setSavedJobIds(ids);
+      const rawSaved = Array.isArray(res.data?.savedJobs)
+        ? res.data.savedJobs
+        : [];
+      const ids = rawSaved
+        .map((item) => String(item?._id || item || ""))
+        .filter(Boolean);
+      setSavedJobIds(Array.from(new Set(ids)));
     } catch (err) {
       if (err.response?.status === 401) {
         setSavedJobIds([]);
@@ -239,17 +271,23 @@ export default function JobsBoard() {
   const handleToggleSaveJob = async (e, jobId) => {
     e?.stopPropagation?.();
     if (isRecruiter) return;
-    const idStr = String(jobId);
+    const idStr = String(jobId || "");
+    if (!idStr || savingJobId === idStr) return;
     setSavingJobId(idStr);
     try {
       const res = await clientServer.post("/toggle_saved_job", {
         jobId: idStr,
       });
       if (Array.isArray(res.data?.savedJobs)) {
-        setSavedJobIds(res.data.savedJobs.map((id) => String(id)));
+        const nextIds = res.data.savedJobs
+          .map((item) => String(item?._id || item || ""))
+          .filter(Boolean);
+        setSavedJobIds(Array.from(new Set(nextIds)));
       } else {
         setSavedJobIds((prev) =>
-          prev.includes(idStr) ? prev.filter((id) => id !== idStr) : [...prev, idStr]
+          prev.includes(idStr)
+            ? prev.filter((id) => id !== idStr)
+            : [...prev, idStr]
         );
       }
     } catch (err) {
@@ -276,6 +314,10 @@ export default function JobsBoard() {
   // Reset form fields before opening the apply modal
   const openApplyModal = (job) => {
     if (isRecruiter) return;
+    if (closeModalTimerRef.current) {
+      clearTimeout(closeModalTimerRef.current);
+      closeModalTimerRef.current = null;
+    }
     setSelectedJob(job);
     setCoverNote("");
     setResumeFile(null);
@@ -322,7 +364,9 @@ export default function JobsBoard() {
       await clientServer.post("/applications/apply", formData);
 
       const appliedId = selectedJob._id.toString();
-      setAppliedIds((prev) => (prev.includes(appliedId) ? prev : [...prev, appliedId]));
+      setAppliedIds((prev) =>
+        prev.includes(appliedId) ? prev : [...prev, appliedId]
+      );
       await fetchAppliedJobs();
       setStatusMessage({
         type: "success",
@@ -330,7 +374,7 @@ export default function JobsBoard() {
         needsVerification: false,
       });
 
-      setTimeout(() => {
+      closeModalTimerRef.current = setTimeout(() => {
         setSelectedJob(null);
         setStatusMessage({ type: "", text: "", needsVerification: false });
       }, 1000);
@@ -343,7 +387,9 @@ export default function JobsBoard() {
       const msg = data.message || "Could not submit application.";
       if (err.response?.status === 409) {
         const appliedId = selectedJob._id.toString();
-        setAppliedIds((prev) => (prev.includes(appliedId) ? prev : [...prev, appliedId]));
+        setAppliedIds((prev) =>
+          prev.includes(appliedId) ? prev : [...prev, appliedId]
+        );
       }
       setStatusMessage({
         type: "error",
@@ -360,7 +406,9 @@ export default function JobsBoard() {
     if (isRecruiter) return {};
     const map = {};
     for (const app of myApplications) {
-      const jId = app.jobId?._id ? app.jobId._id.toString() : app.jobId?.toString();
+      const jId = app.jobId?._id
+        ? app.jobId._id.toString()
+        : app.jobId?.toString();
       if (jId) map[jId] = app;
     }
     return map;
@@ -378,7 +426,10 @@ export default function JobsBoard() {
     () => (isRecruiter ? new Set() : new Set(savedJobIds.map(String))),
     [savedJobIds, isRecruiter]
   );
-  const dismissedSet = useMemo(() => new Set(dismissedIds.map(String)), [dismissedIds]);
+  const dismissedSet = useMemo(
+    () => new Set(dismissedIds.map(String)),
+    [dismissedIds]
+  );
 
   const openJobs = useMemo(
     () =>
@@ -390,7 +441,8 @@ export default function JobsBoard() {
   );
 
   const appliedJobsFromFeed = useMemo(
-    () => (isRecruiter ? [] : jobs.filter((job) => appliedSet.has(String(job._id)))),
+    () =>
+      isRecruiter ? [] : jobs.filter((job) => appliedSet.has(String(job._id))),
     [jobs, appliedSet, isRecruiter]
   );
 
@@ -410,7 +462,10 @@ export default function JobsBoard() {
   }, [appliedJobsFromFeed, myApplications, isRecruiter]);
 
   const savedOpenJobs = useMemo(
-    () => (isRecruiter ? [] : openJobs.filter((job) => savedSet.has(String(job._id)))),
+    () =>
+      isRecruiter
+        ? []
+        : openJobs.filter((job) => savedSet.has(String(job._id))),
     [openJobs, savedSet, isRecruiter]
   );
 
@@ -438,8 +493,10 @@ export default function JobsBoard() {
 
   const detailKey = detailJob ? detailJob._id.toString() : "";
   const detailApp = !isRecruiter && detailKey ? appByJobId[detailKey] : null;
-  const detailApplied = !isRecruiter && detailKey ? appliedSet.has(detailKey) : false;
-  const detailSaved = !isRecruiter && detailKey ? savedSet.has(detailKey) : false;
+  const detailApplied =
+    !isRecruiter && detailKey ? appliedSet.has(detailKey) : false;
+  const detailSaved =
+    !isRecruiter && detailKey ? savedSet.has(detailKey) : false;
   const detailStatus = detailApp?.status || "Applied";
   const detailStatusStyle = getStatusBadgeStyle(detailStatus);
   const detailShowOutcome =
@@ -477,7 +534,14 @@ export default function JobsBoard() {
                 : "Click any role to view skills, description, and apply."}
             </p>
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "10px",
+              flexWrap: "wrap",
+            }}
+          >
             {isRecruiter && (
               <button
                 type="button"
@@ -511,7 +575,9 @@ export default function JobsBoard() {
                   setActiveJobId(null);
                 }}
                 className={`${styles.filterBtn} ${
-                  viewMode === "open" && jobType === type ? styles.filterBtnActive : ""
+                  viewMode === "open" && jobType === type
+                    ? styles.filterBtnActive
+                    : ""
                 }`}
               >
                 {type}
@@ -536,7 +602,9 @@ export default function JobsBoard() {
                 <button
                   type="button"
                   onClick={() => {
-                    setViewMode((prev) => (prev === "applied" ? "open" : "applied"));
+                    setViewMode((prev) =>
+                      prev === "applied" ? "open" : "applied"
+                    );
                     setActiveJobId(null);
                   }}
                   className={`${styles.filterBtn} ${
@@ -567,8 +635,8 @@ export default function JobsBoard() {
             {!isRecruiter && viewMode === "applied"
               ? "No applied jobs yet."
               : !isRecruiter && viewMode === "saved"
-              ? "No saved open jobs yet. Click Save on any role to bookmark it here."
-              : "No matching openings right now. Try clearing your search or filter."}
+                ? "No saved open jobs yet. Click Save on any role to bookmark it here."
+                : "No matching openings right now. Try clearing your search or filter."}
           </div>
         ) : (
           <div
@@ -647,7 +715,11 @@ export default function JobsBoard() {
                           onClick={(e) => handleToggleSaveJob(e, job._id)}
                           className={styles.inlineSaveBtn}
                         >
-                          {savingJobId === jobKey ? "..." : isSaved ? "Saved" : "Save"}
+                          {savingJobId === jobKey
+                            ? "..."
+                            : isSaved
+                              ? "Saved"
+                              : "Save"}
                         </button>
                         {viewMode !== "applied" && (
                           <button
@@ -736,7 +808,9 @@ export default function JobsBoard() {
                         type="button"
                         disabled={detailApplied}
                         onClick={() => openApplyModal(detailJob)}
-                        className={detailApplied ? styles.appliedBtn : styles.applyBtn}
+                        className={
+                          detailApplied ? styles.appliedBtn : styles.applyBtn
+                        }
                       >
                         {detailApplied ? "Applied" : "Apply Now"}
                       </button>
@@ -753,8 +827,8 @@ export default function JobsBoard() {
                         {savingJobId === detailKey
                           ? "Saving..."
                           : detailSaved
-                          ? "Saved"
-                          : "Save Job"}
+                            ? "Saved"
+                            : "Save Job"}
                       </button>
 
                       {detailApplied && (
@@ -777,7 +851,9 @@ export default function JobsBoard() {
                               color: detailRead ? "#15803d" : "#92400e",
                             }}
                           >
-                            {detailRead ? "Read by Recruiter" : "Unread by Recruiter"}
+                            {detailRead
+                              ? "Read by Recruiter"
+                              : "Unread by Recruiter"}
                           </span>
                         </>
                       )}
@@ -862,7 +938,9 @@ export default function JobsBoard() {
                           </span>
                         </div>
                         {appliedAtLabel && (
-                          <div className={styles.appliedSubdate}>{appliedAtLabel}</div>
+                          <div className={styles.appliedSubdate}>
+                            {appliedAtLabel}
+                          </div>
                         )}
                       </div>
 
@@ -876,15 +954,14 @@ export default function JobsBoard() {
                         >
                           {statusVal}
                         </span>
-
                         <span
                           className={styles.statusPill}
                           style={{
-                            background: app.isRead ? "#dcfce7" : "#e2e8f0",
-                            color: app.isRead ? "#15803d" : "#475569",
+                            background: app.isRead ? "#dcfce7" : "#fef3c7",
+                            color: app.isRead ? "#15803d" : "#92400e",
                           }}
                         >
-                          {app.isRead ? "Read by Recruiter" : "Unread"}
+                          {app.isRead ? "Read" : "Unread"}
                         </span>
                       </div>
                     </div>
@@ -896,79 +973,169 @@ export default function JobsBoard() {
         )}
 
         {!isRecruiter && selectedJob && (
-          <div className={styles.modalBackdrop} onClick={() => setSelectedJob(null)}>
-            <div className={styles.modalCard} onClick={(e) => e.stopPropagation()}>
-              <h3 className={styles.modalTitle}>Apply to {selectedJob.title}</h3>
-              <p className={styles.modalSubtitle}>
-                {selectedJob.company} • {selectedJob.location || "Remote"} •{" "}
-                {selectedJob.jobType}
-              </p>
+          <div
+            onClick={() => {
+              if (!submitting) setSelectedJob(null);
+            }}
+            style={{
+              position: "fixed",
+              inset: 0,
+              background: "rgba(15, 23, 42, 0.55)",
+              zIndex: 9998,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              padding: "16px",
+            }}
+          >
+            <form
+              onSubmit={handleApplySubmit}
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                width: "100%",
+                maxWidth: "500px",
+                background: "#fff",
+                borderRadius: "12px",
+                padding: "22px",
+                boxShadow: "0 20px 40px rgba(0, 0, 0, 0.2)",
+                display: "flex",
+                flexDirection: "column",
+                gap: "14px",
+              }}
+            >
+              <div>
+                <h2 style={{ margin: 0, fontSize: "1.15rem", color: "#0f172a" }}>
+                  Apply to {selectedJob.title}
+                </h2>
+                <p style={{ margin: "4px 0 0", fontSize: "0.9rem", color: "#475569" }}>
+                  {selectedJob.company} • {selectedJob.location || "Remote"}
+                </p>
+              </div>
 
-              <form onSubmit={handleApplySubmit}>
-                <div className={styles.formField}>
-                  <label className={styles.label} htmlFor="resumeUpload">
-                    Resume (PDF / DOC / DOCX, max 5MB)
-                  </label>
-                  <input
-                    id="resumeUpload"
-                    type="file"
-                    accept=".pdf,.doc,.docx"
-                    onChange={handleResumeChange}
-                    className={styles.fileInput}
-                  />
+              {statusMessage.text && (
+                <div
+                  role="alert"
+                  style={{
+                    padding: "10px 12px",
+                    borderRadius: "8px",
+                    fontSize: "0.86rem",
+                    fontWeight: 600,
+                    background:
+                      statusMessage.type === "success" ? "#dcfce7" : "#fef2f2",
+                    color:
+                      statusMessage.type === "success" ? "#15803d" : "#b91c1c",
+                    border:
+                      statusMessage.type === "success"
+                        ? "1px solid #86efac"
+                        : "1px solid #fecaca",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "8px",
+                  }}
+                >
+                  <span>{statusMessage.text}</span>
+                  {statusMessage.needsVerification && (
+                    <button
+                      type="button"
+                      disabled={authState.verificationLoading}
+                      onClick={() => dispatch(sendVerificationEmail())}
+                      style={{
+                        alignSelf: "flex-start",
+                        padding: "4px 10px",
+                        borderRadius: "6px",
+                        border: "1px solid #dc2626",
+                        background: "#fff",
+                        color: "#b91c1c",
+                        fontSize: "0.8rem",
+                        fontWeight: 700,
+                        cursor: "pointer",
+                      }}
+                    >
+                      {authState.verificationLoading
+                        ? "Sending..."
+                        : "Resend verification email"}
+                    </button>
+                  )}
                 </div>
+              )}
 
-                <label className={styles.label} htmlFor="coverNote">
-                  Why are you a strong fit? (Optional)
+              <div>
+                <label
+                  htmlFor="coverNote"
+                  style={{
+                    display: "block",
+                    fontSize: "0.85rem",
+                    fontWeight: 600,
+                    marginBottom: "6px",
+                    color: "#334155",
+                  }}
+                >
+                  Cover Note
                 </label>
                 <textarea
                   id="coverNote"
+                  rows={4}
                   value={coverNote}
                   onChange={(e) => setCoverNote(e.target.value)}
-                  placeholder="Highlight relevant projects, skills, or availability..."
-                  className={styles.textarea}
+                  placeholder="Briefly share why you're a strong fit..."
+                  style={{
+                    width: "100%",
+                    resize: "vertical",
+                    border: "1px solid #cbd5e1",
+                    borderRadius: "8px",
+                    padding: "10px 12px",
+                    fontSize: "0.9rem",
+                  }}
                 />
+              </div>
 
-                {statusMessage.text && (
-                  <div style={{ marginTop: "8px" }}>
-                    <p
-                      className={styles.successText}
-                      style={{
-                        color: statusMessage.type === "error" ? "#b91c1c" : "#15803d",
-                      }}
-                    >
-                      {statusMessage.text}
-                    </p>
-                    {statusMessage.needsVerification && (
-                      <button
-                        type="button"
-                        disabled={authState.verificationLoading}
-                        onClick={() => dispatch(sendVerificationEmail())}
-                        className={styles.filterBtn}
-                        style={{ marginTop: "6px" }}
-                      >
-                        {authState.verificationLoading
-                          ? "Sending..."
-                          : "Resend verification email"}
-                      </button>
-                    )}
-                  </div>
-                )}
+              <div>
+                <label
+                  htmlFor="resumeFile"
+                  style={{
+                    display: "block",
+                    fontSize: "0.85rem",
+                    fontWeight: 600,
+                    marginBottom: "6px",
+                    color: "#334155",
+                  }}
+                >
+                  Resume (PDF/DOC, max 5MB)
+                </label>
+                <input
+                  id="resumeFile"
+                  type="file"
+                  accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                  onChange={handleResumeChange}
+                  style={{ fontSize: "0.85rem" }}
+                />
+              </div>
 
-                <div className={styles.modalActions}>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedJob(null)}
-                    className={styles.cancelBtn}
-                  >
-                    Cancel
-                  </button>
-                  <button type="submit" disabled={submitting} className={styles.applyBtn}>
-                    {submitting ? "Submitting..." : "Submit Application"}
-                  </button>
-                </div>
-              </form>
-            </div>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "flex-end",
+                  gap: "10px",
+                  marginTop: "4px",
+                }}
+              >
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => setSelectedJob(null)}
+                  className={styles.filterBtn}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className={styles.applyBtn}
+                >
+                  {submitting ? "Submitting..." : "Submit Application"}
+                </button>
+              </div>
+            </form>
           </div>
         )}
       </div>

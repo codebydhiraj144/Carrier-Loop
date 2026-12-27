@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo } from "react";
+import React, { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import { useRouter } from "next/router";
 import { clientServer } from "@/config";
 import UserLayout from "@/layout/UserLayout";
@@ -41,14 +41,21 @@ export default function NotificationsPage() {
   const [openingId, setOpeningId] = useState(null);
   const [errorMsg, setErrorMsg] = useState("");
 
+  const fetchSeqRef = useRef(0);
+
   // Fetch notifications from the API; redirect to login if the session expired
   const loadNotifications = useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
     setLoading(true);
     setErrorMsg("");
     try {
       const res = await clientServer.get("/notifications");
-      setNotifications(res.data?.notifications || []);
+      if (seq !== fetchSeqRef.current) return;
+      setNotifications(
+        Array.isArray(res.data?.notifications) ? res.data.notifications : []
+      );
     } catch (err) {
+      if (seq !== fetchSeqRef.current) return;
       if (err.response?.status === 401) {
         router.replace("/login");
         return;
@@ -57,13 +64,18 @@ export default function NotificationsPage() {
       setNotifications([]);
       setErrorMsg(err.response?.data?.message || "Could not load notifications.");
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [router]);
 
   // Load notifications once when the page opens
   useEffect(() => {
     loadNotifications();
+    return () => {
+      fetchSeqRef.current += 1;
+    };
   }, [loadNotifications]);
 
   // Count how many notifications haven't been read yet
@@ -104,6 +116,10 @@ export default function NotificationsPage() {
         router.replace("/login");
         return;
       }
+      if (safeLink) {
+        router.push(safeLink);
+        return;
+      }
       setErrorMsg(
         err.response?.data?.message || "Could not mark notification as read."
       );
@@ -137,7 +153,7 @@ export default function NotificationsPage() {
   return (
     <UserLayout>
       <div className={styles.container}>
-        {/* Page title, unread badge, and "Mark all as read" button */}
+        {/* Page title, unread badge, and actions */}
         <div className={styles.header}>
           <div>
             <span className={styles.badge}>Activity Center</span>
@@ -149,6 +165,14 @@ export default function NotificationsPage() {
 
           <div className={styles.headerRight}>
             <span className={styles.countPill}>{unreadCount} Unread</span>
+            <button
+              type="button"
+              disabled={loading}
+              onClick={loadNotifications}
+              className={styles.filterBtn}
+            >
+              {loading ? "Refreshing..." : "Refresh"}
+            </button>
             {unreadCount > 0 && (
               <button
                 type="button"
@@ -182,6 +206,7 @@ export default function NotificationsPage() {
             <span>{errorMsg}</span>
             <button
               type="button"
+              aria-label="Dismiss error"
               onClick={() => setErrorMsg("")}
               style={{
                 background: "none",
@@ -197,11 +222,12 @@ export default function NotificationsPage() {
         )}
 
         {/* Filter tabs: All / Unread / Read */}
-        <div className={styles.filterRow}>
+        <div className={styles.filterRow} role="group" aria-label="Filter notifications">
           {TABS.map((tab) => (
             <button
               key={tab}
               type="button"
+              aria-pressed={activeTab === tab}
               onClick={() => setActiveTab(tab)}
               className={`${styles.filterBtn} ${
                 activeTab === tab ? styles.filterBtnActive : ""

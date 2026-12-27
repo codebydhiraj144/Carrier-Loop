@@ -2,18 +2,13 @@ import UserLayout from '@/layout/UserLayout'
 import React, { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/router'
 import { useDispatch, useSelector } from 'react-redux'
+import { clientServer } from '@/config'
 import {
   loginUser,
   registerUser,
-  googleAuthUser,
 } from '@/config/redux/action/authAction'
 import { emptyMessage } from '@/config/redux/reducer/AuthReducer'
 import styles from './style.module.css'
-
-// Backend URL for direct auth endpoints like forgot-password
-const API_BASE = (
-  process.env.NEXT_PUBLIC_API_URL || 'http://localhost:9090'
-).replace(/\/+$/, '')
 
 // Allow only relative in-app paths so ?next= can't redirect to an external site
 function getSafeNextPath(nextQuery) {
@@ -194,23 +189,18 @@ function LoginComponent() {
     setErrorMessage('')
     setStatusMessage('')
     try {
-      const res = await fetch(`${API_BASE}/forgot-password`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ email: email.trim() }),
+      const res = await clientServer.post('/forgot-password', {
+        email: email.trim(),
       })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) {
-        setErrorMessage(data.message || 'Could not send reset link')
-        return
-      }
+      const data = res?.data || {}
       setStatusMessage(
         data.message ||
           'If an account exists for that email, a reset link has been sent.'
       )
-    } catch (_) {
-      setErrorMessage('Unable to send reset link right now')
+    } catch (err) {
+      setErrorMessage(
+        err?.response?.data?.message || 'Unable to send reset link right now'
+      )
     } finally {
       setResetLoading(false)
     }
@@ -242,8 +232,9 @@ function LoginComponent() {
 
             {/* Error or confirmation banner */}
             <p
+              role={displayError ? 'alert' : 'status'}
               style={{
-                color: displayError ? 'red' : 'green',
+                color: displayError ? '#b91c1c' : '#15803d',
                 minHeight: '20px',
               }}
             >
@@ -312,6 +303,7 @@ function LoginComponent() {
                       <div style={{ display: 'flex', gap: '10px', marginBottom: '4px' }}>
                         <button
                           type="button"
+                          aria-pressed={role === 'student'}
                           onClick={() => setRole('student')}
                           style={{
                             flex: 1,
@@ -328,6 +320,7 @@ function LoginComponent() {
                         </button>
                         <button
                           type="button"
+                          aria-pressed={role === 'recruiter'}
                           onClick={() => setRole('recruiter')}
                           style={{
                             flex: 1,
@@ -459,8 +452,10 @@ function LoginComponent() {
                 type="button"
                 onClick={() => {
                   dispatch(emptyMessage())
+                  setErrorMessage('')
+                  setStatusMessage('')
                   setShowForgotPassword(false)
-                  setIsLoginMethod(!isLoginMethod)
+                  setIsLoginMethod((prev) => !prev)
                 }}
                 style={{ color: 'black', cursor: 'pointer' }}
                 className={styles.buttonWithOutline}

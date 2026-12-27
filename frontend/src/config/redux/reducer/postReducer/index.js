@@ -65,16 +65,18 @@ const postSlice = createSlice({
         state.isLoading = true;
         state.isError = false;
         state.errorCode = null;
-        state.message = "knocking the door";
       })
       .addCase(getAllposts.fulfilled, (state, action) => {
         state.isLoading = false;
         state.isError = false;
         state.errorCode = null;
         state.postfetched = true;
-        const incoming = Array.isArray(action.payload?.posts)
-          ? action.payload.posts
-          : [];
+        const payload = action.payload;
+        const incoming = Array.isArray(payload)
+          ? payload
+          : Array.isArray(payload?.posts)
+            ? payload.posts
+            : [];
         state.posts = sortNewestFirst(incoming);
       })
       .addCase(getAllposts.rejected, (state, action) => {
@@ -87,7 +89,7 @@ const postSlice = createSlice({
         );
       })
 
-      // --- Create Post (Option 1 gated) ---
+      // --- Create Post ---
       .addCase(createPost.pending, (state) => {
         state.isSubmitting = true;
         state.isError = false;
@@ -160,8 +162,8 @@ const postSlice = createSlice({
             typeof likesCount === "number"
               ? likesCount
               : Array.isArray(nextLikes)
-              ? nextLikes.length
-              : p.likesCount;
+                ? nextLikes.length
+                : p.likesCount;
           return {
             ...p,
             ...(Array.isArray(likes) ? { likes } : {}),
@@ -181,8 +183,17 @@ const postSlice = createSlice({
       // --- Comments ---
       .addCase(getAllComments.fulfilled, (state, action) => {
         state.postId = action.payload.post_id;
-        state.comments =
-          action.payload.comments?.comments || action.payload.comments || [];
+        state.comments = Array.isArray(action.payload.comments)
+          ? action.payload.comments
+          : action.payload.comments?.comments || [];
+      })
+      .addCase(getAllComments.rejected, (state, action) => {
+        state.isError = true;
+        state.errorCode = action.payload?.code || null;
+        state.message = extractErrorMessage(
+          action.payload,
+          "Failed to load comments"
+        );
       })
       .addCase(postComment.fulfilled, (state, action) => {
         const createdComment = action.payload?.comment;
@@ -204,7 +215,7 @@ const postSlice = createSlice({
         );
       })
 
-      // --- Share Post (Option 1 gated) ---
+      // --- Share Post ---
       .addCase(sharePost.pending, (state) => {
         state.isSubmitting = true;
         state.isError = false;

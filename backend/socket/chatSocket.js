@@ -10,6 +10,7 @@ import { setNotificationEmitter } from "../utils/createNotification.js";
 
 // Track multiple active tabs/sockets per user so presence only drops when all disconnect
 const onlineUsers = new Map();
+const MAX_MESSAGE_LENGTH = 2000;
 
 const getAllowedOrigins = () => {
   const raw =
@@ -29,6 +30,11 @@ const emitOnlineUsers = (io) => {
 };
 
 const resolveSocketUser = async (token) => {
+  if (!process.env.JWT_SECRET) {
+    console.error("Socket auth error: JWT_SECRET is not configured");
+    return null;
+  }
+
   const cleanToken = String(token || "").trim();
   if (!cleanToken) return null;
 
@@ -38,13 +44,13 @@ const resolveSocketUser = async (token) => {
     if (!userId || !mongoose.isValidObjectId(userId)) return null;
 
     const user = await User.findById(userId).select(
-      "_id name profilepicture tokenVersion"
+      "_id name profilepicture tokenVersion active"
     );
-    if (!user) return null;
+    if (!user || user.active === false) return null;
 
     if (
       typeof decoded?.tokenVersion === "number" &&
-      decoded.tokenVersion !== user.tokenVersion
+      decoded.tokenVersion !== (user.tokenVersion ?? 0)
     ) {
       return null;
     }
@@ -101,7 +107,7 @@ export const initChatSocket = (httpServer) => {
 
     socket.on("send_message", async ({ token, receiverId, text } = {}) => {
       try {
-        const cleanText = (text || "").trim();
+        const cleanText = String(text || "").trim().slice(0, MAX_MESSAGE_LENGTH);
         const socketToken = token || socket.handshake?.auth?.token;
 
         if (!socketToken || !receiverId || !cleanText) {
@@ -164,6 +170,7 @@ export const initChatSocket = (httpServer) => {
         //   });
         // }
       } catch (err) {
+        console.error("Socket send_message error:", err.message);
         socket.emit("message_error", { message: "Failed to send message" });
       }
     });

@@ -36,6 +36,10 @@ function resolveAvatarUrl(value) {
   return `${base}/uploads/${encodeURI(clean)}`
 }
 
+function isRouteActive(pathname, href) {
+  return pathname === href || pathname.startsWith(`${href}/`)
+}
+
 function NavIcon({ href }) {
   if (href === '/dashboard') {
     return (
@@ -82,6 +86,31 @@ export default function DashboardLayout({ children }) {
   const fetchedUsersRef = useRef(false)
   const fetchedAboutRef = useRef(false)
 
+  // Reset fetch guards when session state clears so re-login re-hydrates cleanly
+  useEffect(() => {
+    const token =
+      typeof window !== 'undefined' ? localStorage.getItem('token') : null
+    if (!authState.loggedIn && !token) {
+      fetchedUsersRef.current = false
+      fetchedAboutRef.current = false
+    }
+  }, [authState.loggedIn, authState.user])
+
+  // Handle 401/unauthorized events emitted by the Axios response interceptor
+  useEffect(() => {
+    const handleUnauthorized = () => {
+      fetchedUsersRef.current = false
+      fetchedAboutRef.current = false
+      if (!redirectedRef.current && router.pathname !== '/login') {
+        redirectedRef.current = true
+        router.replace('/login')
+      }
+    }
+
+    window.addEventListener('auth:unauthorized', handleUnauthorized)
+    return () => window.removeEventListener('auth:unauthorized', handleUnauthorized)
+  }, [router])
+
   // Gate protected routes on token/auth state and lazily hydrate directory + profile data
   useEffect(() => {
     if (!router.isReady) return
@@ -91,6 +120,7 @@ export default function DashboardLayout({ children }) {
 
     if (!token && !authState.loggedIn) {
       fetchedAboutRef.current = false
+      fetchedUsersRef.current = false
       if (!redirectedRef.current && router.pathname !== '/login') {
         redirectedRef.current = true
         router.replace('/login')
@@ -149,11 +179,18 @@ export default function DashboardLayout({ children }) {
     return true
   }, [authState?.user?.isVerified, resolvedAuth])
 
-  // Check Redux, nested user objects, and localStorage so role stays accurate during hydration
+  // Prefer Redux auth state; only fall back to localStorage when an active session exists
   const isRecruiter = useMemo(() => {
     const { raw, profileObj, userObj } = resolvedAuth
+    const hasSession =
+      authState?.loggedIn ||
+      Boolean(authState?.user) ||
+      (typeof window !== 'undefined' && Boolean(localStorage.getItem('token')))
     const storageRole =
-      typeof window !== 'undefined' ? localStorage.getItem('role') : ''
+      hasSession && typeof window !== 'undefined'
+        ? localStorage.getItem('role')
+        : ''
+
     return (
       String(
         userObj?.role ||
@@ -164,7 +201,7 @@ export default function DashboardLayout({ children }) {
           ''
       ).toLowerCase() === 'recruiter'
     )
-  }, [resolvedAuth, authState?.role])
+  }, [resolvedAuth, authState?.role, authState?.loggedIn, authState?.user])
 
   // Assemble sidebar identity fields and role-aware headlines
   const profileInfo = useMemo(() => {
@@ -208,9 +245,18 @@ export default function DashboardLayout({ children }) {
       <div className={styles.homecontainer}>
         {/* Left Rail: Profile Card + Nav */}
         <aside className={styles.homecontainer__leftBar}>
-          <div
+          <button
+            type="button"
             onClick={() => router.push('/profile')}
             className={styles.profileCard}
+            style={{
+              width: '100%',
+              textAlign: 'left',
+              background: 'transparent',
+              border: 'none',
+              padding: 0,
+              cursor: 'pointer',
+            }}
           >
             <div className={styles.profileCover} />
             <div className={styles.profileBody}>
@@ -226,11 +272,11 @@ export default function DashboardLayout({ children }) {
               <div className={styles.profileName}>{profileInfo.name}</div>
               <div className={styles.profileHeadline}>{profileInfo.headline}</div>
             </div>
-          </div>
+          </button>
 
           <nav className={styles.navCard} aria-label="Primary navigation">
             {NAV_ITEMS.map((item) => {
-              const isActive = router.pathname.startsWith(item.href)
+              const isActive = isRouteActive(router.pathname, item.href)
               const label =
                 isRecruiter && item.recruiterLabel ? item.recruiterLabel : item.label
               return (
@@ -254,7 +300,7 @@ export default function DashboardLayout({ children }) {
                 type="button"
                 onClick={() => router.push('/recruiter/dashboard')}
                 className={`${styles.sidebaroption} ${
-                  router.pathname.startsWith('/recruiter')
+                  isRouteActive(router.pathname, '/recruiter')
                     ? styles.sidebaroptionActive
                     : ''
                 }`}

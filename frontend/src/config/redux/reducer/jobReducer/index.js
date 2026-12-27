@@ -7,6 +7,7 @@ import {
 const initialState = {
   jobs: [],
   savedJobs: [],
+  savingJobIds: [],
   loading: false,
   error: null,
 };
@@ -14,6 +15,12 @@ const initialState = {
 const extractErrorMessage = (payload, fallback = "Something went wrong") => {
   if (typeof payload === "string") return payload;
   return payload?.message || fallback;
+};
+
+const resolveJobId = (action) => {
+  const arg = action?.meta?.arg;
+  const raw = typeof arg === "string" ? arg : arg?.jobId;
+  return String(raw || action?.payload?.jobId || "").trim();
 };
 
 const jobSlice = createSlice({
@@ -33,7 +40,9 @@ const jobSlice = createSlice({
       .addCase(getSavedJobs.fulfilled, (state, action) => {
         state.loading = false;
         state.error = null;
-        state.savedJobs = action.payload?.savedJobs || [];
+        state.savedJobs = Array.isArray(action.payload?.savedJobs)
+          ? action.payload.savedJobs
+          : [];
       })
       .addCase(getSavedJobs.rejected, (state, action) => {
         state.loading = false;
@@ -43,45 +52,83 @@ const jobSlice = createSlice({
         );
       })
 
-      .addCase(toggleSavedJob.pending, (state) => {
-        state.loading = true;
+      .addCase(toggleSavedJob.pending, (state, action) => {
         state.error = null;
+        const jobId = resolveJobId(action);
+        if (jobId && !state.savingJobIds.includes(jobId)) {
+          state.savingJobIds.push(jobId);
+        }
       })
-      // Backend returns updated savedJob IDs (or objects), so rebuild full job objects from known state
       .addCase(toggleSavedJob.fulfilled, (state, action) => {
-        state.loading = false;
         state.error = null;
+        const jobId = resolveJobId(action);
+        if (jobId) {
+          state.savingJobIds = state.savingJobIds.filter((id) => id !== jobId);
+        }
 
-        const rawSaved = action.payload?.savedJobs || [];
-        const allObjectsAreJobs =
-          rawSaved.length > 0 &&
-          typeof rawSaved[0] === "object" &&
-          rawSaved[0]?._id;
+        const payload = action.payload || {};
+        if (Array.isArray(payload.savedJobs)) {
+          const rawSaved = payload.savedJobs;
+          const allObjectsAreJobs =
+            rawSaved.length > 0 &&
+            rawSaved.every(
+              (item) => item && typeof item === "object" && item._id
+            );
 
-        if (allObjectsAreJobs) {
-          state.savedJobs = rawSaved;
+          if (allObjectsAreJobs) {
+            state.savedJobs = rawSaved;
+            return;
+          }
+
+          const updatedIdSet = new Set(
+            rawSaved
+              .map((id) =>
+                typeof id === "object" && id?._id ? String(id._id) : String(id)
+              )
+              .filter(Boolean)
+          );
+
+          const allKnownJobs = [
+            ...(state.jobs || []),
+            ...(state.savedJobs || []),
+          ];
+          const uniqueMap = new Map();
+
+          allKnownJobs.forEach((job) => {
+            const id = job?._id ? String(job._id) : "";
+            if (id && updatedIdSet.has(id)) {
+              uniqueMap.set(id, job);
+            }
+          });
+
+          state.savedJobs = Array.from(uniqueMap.values());
           return;
         }
 
-        const updatedIds = rawSaved.map((id) =>
-          typeof id === "object" && id?._id ? String(id._id) : String(id)
-        );
-        const allKnownJobs = [
-          ...(state.jobs || []),
-          ...(state.savedJobs || []),
-        ];
-
-        // Deduplicate by _id while preserving only still-saved jobs
-        const uniqueMap = new Map();
-        allKnownJobs.forEach((job) => {
-          if (job && job._id && updatedIds.includes(String(job._id))) {
-            uniqueMap.set(String(job._id), job);
+        // Fallback if the backend only returns { saved: boolean, jobId }
+        if (typeof payload.saved === "boolean" && jobId) {
+          if (payload.saved) {
+            const exists = state.savedJobs.some(
+              (job) => String(job?._id || "") === jobId
+            );
+            if (!exists) {
+              const knownJob = (state.jobs || []).find(
+                (job) => String(job?._id || "") === jobId
+              );
+              state.savedJobs.push(knownJob || { _id: jobId });
+            }
+          } else {
+            state.savedJobs = state.savedJobs.filter(
+              (job) => String(job?._id || "") !== jobId
+            );
           }
-        });
-        state.savedJobs = Array.from(uniqueMap.values());
+        }
       })
       .addCase(toggleSavedJob.rejected, (state, action) => {
-        state.loading = false;
+        const jobId = resolveJobId(action);
+        if (jobId) {
+          state.savingJobIds = state.savingJobIds.filter((id) => id !== jobId);
+        }
         state.error = extractErrorMessage(
           action.payload,
           "Failed to toggle saved job"

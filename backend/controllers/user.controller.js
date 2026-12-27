@@ -9,6 +9,7 @@ import jwt from "jsonwebtoken";
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
+import { fileURLToPath } from "url";
 import PDFDocument from "pdfkit";
 import { OAuth2Client } from "google-auth-library";
 
@@ -16,7 +17,9 @@ const MAX_LOGIN_ATTEMPTS = 5;
 const LOCK_TIME_MS = 15 * 60 * 1000;
 const RESET_LINK_EXPIRY_MS = 15 * 60 * 1000;
 const VERIFY_LINK_EXPIRY_MS = 24 * 60 * 60 * 1000;
-const UPLOADS_DIR = path.resolve(process.cwd(), "uploads");
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const UPLOADS_DIR = path.resolve(__dirname, "../uploads");
 const BREVO_API_URL = "https://api.brevo.com/v3/smtp/email";
 
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
@@ -51,10 +54,17 @@ const parseMailFrom = () => {
   const raw = String(process.env.MAIL_FROM || process.env.SMTP_USER || "").trim();
   const match = raw.match(/^(.*)<([^>]+)>$/);
   if (match) {
+    const email = match[2].trim();
+    if (!email) {
+      throw new Error("MAIL_FROM or SMTP_USER must contain a valid sender email");
+    }
     return {
       name: match[1].trim().replace(/^"|"$/g, "") || "CareerLoop",
-      email: match[2].trim(),
+      email,
     };
+  }
+  if (!raw) {
+    throw new Error("MAIL_FROM or SMTP_USER is not configured");
   }
   return { name: "CareerLoop", email: raw };
 };
@@ -90,10 +100,24 @@ const sendBrevoEmail = async ({ to, subject, text, html }) => {
 const hashToken = (token) =>
   crypto.createHash("sha256").update(String(token).trim()).digest("hex");
 
-const getFrontendBaseUrl = () =>
-  String(
+const getFrontendBaseUrl = () => {
+  const candidate = String(
     process.env.FRONTEND_URL || process.env.CLIENT_URL || "http://localhost:3000"
-  ).replace(/\/+$/, "");
+  )
+    .split(",")[0]
+    .trim()
+    .replace(/\/+$/, "");
+
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return "http://localhost:3000";
+    }
+    return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, "");
+  } catch {
+    return "http://localhost:3000";
+  }
+};
 
 const buildResetUrl = (rawToken) =>
   `${getFrontendBaseUrl()}/reset-password?token=${encodeURIComponent(rawToken)}`;
@@ -770,7 +794,7 @@ export const getAllUserProfile = async (req, res) => {
   try {
     const profiles = await Profile.find().populate(
       "userId",
-      "name username email profilepicture coverPicture role companyName"
+      "name username email profilepicture coverPicture role companyName isVerified"
     );
     return res.json({ profiles });
   } catch (error) {
@@ -1008,7 +1032,7 @@ export const getUserProfileAndUserBasedUsername = async (req, res) => {
     } else {
       profile = await profile.populate(
         "userId",
-        "name username email profilepicture coverPicture role companyName"
+        "name username email profilepicture coverPicture role companyName isVerified"
       );
     }
 

@@ -46,6 +46,7 @@ export default function RecruiterDashboard() {
 
   const initializedRef = useRef(false);
   const redirectingRef = useRef(false);
+  const fetchSeqRef = useRef(0);
 
   const [user, setUser] = useState(null);
   const [token, setToken] = useState("");
@@ -86,6 +87,7 @@ export default function RecruiterDashboard() {
   const fetchRecruiterData = useCallback(
     async (authToken) => {
       if (!authToken) return;
+      const seq = ++fetchSeqRef.current;
       setLoadingJobs(true);
       try {
         const config = getAuthConfig(authToken);
@@ -93,17 +95,21 @@ export default function RecruiterDashboard() {
           axios.get(`${API_BASE}/jobs/recruiter`, config),
           axios.get(`${API_BASE}/applications/recruiter`, config),
         ]);
+        if (seq !== fetchSeqRef.current) return;
 
-        setJobs(jobsRes.data?.jobs || []);
+        setJobs(Array.isArray(jobsRes.data?.jobs) ? jobsRes.data.jobs : []);
         setApplicantsByJob(appsRes.data?.groupedByJob || {});
       } catch (err) {
+        if (seq !== fetchSeqRef.current) return;
         if (err?.response?.status === 401) {
           handleUnauthorized();
           return;
         }
         console.error("Failed to fetch recruiter data:", err);
       } finally {
-        setLoadingJobs(false);
+        if (seq === fetchSeqRef.current) {
+          setLoadingJobs(false);
+        }
       }
     },
     [handleUnauthorized]
@@ -146,6 +152,12 @@ export default function RecruiterDashboard() {
 
     fetchRecruiterData(savedToken);
   }, [router.isReady, router, fetchRecruiterData]);
+
+  useEffect(() => {
+    return () => {
+      fetchSeqRef.current += 1;
+    };
+  }, []);
 
   const handleLogout = () => {
     dispatch(reset());
@@ -195,7 +207,10 @@ export default function RecruiterDashboard() {
         getAuthConfig(token)
       );
 
-      setJobs((prev) => [res.data.job, ...prev]);
+      const createdJob = res.data?.job || res.data?.data;
+      if (createdJob) {
+        setJobs((prev) => [createdJob, ...prev]);
+      }
       setFeedback({ type: "success", text: "Job published." });
       setFormData((prev) => ({
         ...prev,
@@ -258,6 +273,7 @@ export default function RecruiterDashboard() {
 
   const handleMarkAsRead = async (jobId, applicationId) => {
     if (!token || !applicationId) return;
+    const jobKey = String(jobId);
     setUpdatingAppId(applicationId);
     try {
       await axios.patch(
@@ -268,7 +284,7 @@ export default function RecruiterDashboard() {
 
       setApplicantsByJob((prev) => ({
         ...prev,
-        [jobId]: (prev[jobId] || []).map((app) =>
+        [jobKey]: (prev[jobKey] || prev[jobId] || []).map((app) =>
           app._id === applicationId ? { ...app, isRead: true } : app
         ),
       }));
@@ -285,6 +301,7 @@ export default function RecruiterDashboard() {
 
   const handleStatusChange = async (jobId, applicationId, nextStatus) => {
     if (!token || !applicationId || !nextStatus) return;
+    const jobKey = String(jobId);
     setUpdatingStatusAppId(applicationId);
     try {
       const res = await axios.patch(
@@ -296,7 +313,7 @@ export default function RecruiterDashboard() {
 
       setApplicantsByJob((prev) => ({
         ...prev,
-        [jobId]: (prev[jobId] || []).map((app) =>
+        [jobKey]: (prev[jobKey] || prev[jobId] || []).map((app) =>
           app._id === applicationId
             ? {
                 ...app,
@@ -319,6 +336,7 @@ export default function RecruiterDashboard() {
 
   const handleAnalyzeResume = async (jobId, applicationId) => {
     if (!token || !applicationId) return;
+    const jobKey = String(jobId);
     setAnalyzingAppId(applicationId);
     try {
       const res = await axios.post(
@@ -330,7 +348,7 @@ export default function RecruiterDashboard() {
 
       setApplicantsByJob((prev) => ({
         ...prev,
-        [jobId]: (prev[jobId] || []).map((app) =>
+        [jobKey]: (prev[jobKey] || prev[jobId] || []).map((app) =>
           app._id === applicationId ? { ...app, analysis: updatedAnalysis } : app
         ),
       }));
@@ -409,6 +427,7 @@ export default function RecruiterDashboard() {
 
           {feedback.text && (
             <p
+              role={feedback.type === "error" ? "alert" : "status"}
               style={{
                 marginTop: "0.6rem",
                 marginBottom: 0,

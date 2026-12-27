@@ -38,6 +38,7 @@ export default function MyConnectionPage() {
   const dispatch = useDispatch()
   const authState = useSelector((state) => state.auth)
 
+  const [loadingRequests, setLoadingRequests] = useState(true)
   const [processingIds, setProcessingIds] = useState({})
   const [actionError, setActionError] = useState('')
   const [needsVerification, setNeedsVerification] = useState(false)
@@ -47,21 +48,26 @@ export default function MyConnectionPage() {
     let active = true
 
     async function loadRequests() {
-      const result = await dispatch(getMyConnectionRequests())
-      if (!active) return
+      setLoadingRequests(true)
+      try {
+        const result = await dispatch(getMyConnectionRequests())
+        if (!active) return
 
-      if (getMyConnectionRequests.rejected.match(result)) {
-        const status =
-          result.payload?.status ??
-          result.payload?.statusCode ??
-          result.error?.status
-        if (status === 401) {
-          router.replace('/login')
-          return
+        if (getMyConnectionRequests.rejected.match(result)) {
+          const status =
+            result.payload?.status ??
+            result.payload?.statusCode ??
+            result.error?.status
+          if (status === 401) {
+            router.replace('/login')
+            return
+          }
+          setActionError(
+            result.payload?.message || 'Failed to load connection requests.'
+          )
         }
-        setActionError(
-          result.payload?.message || 'Failed to load connection requests.'
-        )
+      } finally {
+        if (active) setLoadingRequests(false)
       }
     }
 
@@ -70,6 +76,16 @@ export default function MyConnectionPage() {
       active = false
     }
   }, [dispatch, router])
+
+  const handleOpenProfile = (requester) => {
+    const username = requester?.username?.trim()
+    const userId = requester?._id || requester?.id
+    if (username) {
+      router.push(`/view_profile/${username}`)
+    } else if (userId) {
+      router.push(`/view_profile/${userId}`)
+    }
+  }
 
   // Accept or ignore a request, and redirect to login if the session expired
   const handleAction = async (requestId, action_type) => {
@@ -113,6 +129,10 @@ export default function MyConnectionPage() {
       })
     }
   }
+
+  const pendingRequests = Array.isArray(authState.connectionRequest)
+    ? authState.connectionRequest
+    : []
 
   return (
     <UserLayout>
@@ -172,6 +192,7 @@ export default function MyConnectionPage() {
               </div>
               <button
                 type="button"
+                aria-label="Dismiss error"
                 onClick={() => {
                   setActionError('')
                   setNeedsVerification(false)
@@ -189,28 +210,33 @@ export default function MyConnectionPage() {
             </div>
           )}
 
-          {/* List of pending requests, or an empty message if none exist */}
-          {authState.connectionRequest && authState.connectionRequest.length > 0 ? (
+          {loadingRequests && pendingRequests.length === 0 ? (
+            <div className={styles.emptyState}>
+              <p>Loading connection requests...</p>
+            </div>
+          ) : pendingRequests.length > 0 ? (
             <div className={styles.requestList}>
-              {authState.connectionRequest.map((request) => {
+              {pendingRequests.map((request) => {
                 const requester = request.userId || {}
                 const avatar =
                   requester.profilepicture ||
                   requester.profilePicture ||
                   'default.jpg'
                 const isBusy = Boolean(processingIds[String(request._id)])
+                const handle = requester.username?.trim()
 
                 return (
                   <div key={request._id} className={styles.requestCard}>
-                    {/* Clicking the person's info opens their profile */}
-                    <div
+                    <button
+                      type="button"
                       className={styles.userLeft}
-                      onClick={() => {
-                        if (requester.username) {
-                          router.push(
-                            `/view_profile/${requester.username.trim()}`
-                          )
-                        }
+                      onClick={() => handleOpenProfile(requester)}
+                      style={{
+                        background: 'transparent',
+                        border: 'none',
+                        padding: 0,
+                        textAlign: 'left',
+                        cursor: 'pointer',
                       }}
                     >
                       <img
@@ -226,13 +252,12 @@ export default function MyConnectionPage() {
                         <h3 className={styles.userName}>
                           {requester.name || 'Member'}
                         </h3>
-                        <p className={styles.userHandle}>
-                          @{requester.username?.trim()}
-                        </p>
+                        {handle && (
+                          <p className={styles.userHandle}>@{handle}</p>
+                        )}
                       </div>
-                    </div>
+                    </button>
 
-                    {/* Accept or ignore buttons */}
                     <div className={styles.actionButtons}>
                       <button
                         type="button"

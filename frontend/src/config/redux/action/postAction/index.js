@@ -19,6 +19,11 @@ const normalizeError = (err, fallbackMessage = "Something went wrong") => {
   return { status, message: err?.message || fallbackMessage };
 };
 
+const resolvePostId = (input) =>
+  String(
+    (typeof input === "string" ? input : input?.post_id || input?.postId) || ""
+  ).trim();
+
 // Fetch public/feed posts for the main CareerLoop timeline
 export const getAllposts = createAsyncThunk(
   "post/getAllposts",
@@ -46,8 +51,8 @@ export const createPost = createAsyncThunk(
         Array.isArray(files) && files.length > 0
           ? files
           : file
-          ? [file]
-          : [];
+            ? [file]
+            : [];
 
       fileList.forEach((item) => {
         if (item) {
@@ -74,8 +79,15 @@ export const createPost = createAsyncThunk(
 export const updatePost = createAsyncThunk(
   "post/updatePost",
   async (postData, thunkAPI) => {
+    const postId = resolvePostId(postData);
+    if (!postId) {
+      return thunkAPI.rejectWithValue({
+        status: 400,
+        message: "Post ID is required",
+      });
+    }
+
     try {
-      const postId = postData?.post_id || postData?.postId;
       const body = postData?.body ?? "";
 
       const response = await clientServer.put("/update_post", {
@@ -99,8 +111,15 @@ export const updatePost = createAsyncThunk(
 export const deletePost = createAsyncThunk(
   "post/deletePost",
   async (postData, thunkAPI) => {
+    const postId = resolvePostId(postData);
+    if (!postId) {
+      return thunkAPI.rejectWithValue({
+        status: 400,
+        message: "Post ID is required",
+      });
+    }
+
     try {
-      const postId = postData?.post_id || postData?.postId;
       const response = await clientServer.delete("/delete_post", {
         data: {
           post_id: postId,
@@ -121,8 +140,15 @@ export const deletePost = createAsyncThunk(
 export const incrementLikes = createAsyncThunk(
   "post/incrementLike",
   async (post, thunkAPI) => {
+    const postId = resolvePostId(post);
+    if (!postId) {
+      return thunkAPI.rejectWithValue({
+        status: 400,
+        message: "Post ID is required",
+      });
+    }
+
     try {
-      const postId = post?.post_id || post?.postId;
       const response = await clientServer.post("/increment_post_like", {
         post_id: postId,
         postId,
@@ -141,8 +167,15 @@ export const incrementLikes = createAsyncThunk(
 export const getAllComments = createAsyncThunk(
   "post/getAllComments",
   async (postData, thunkAPI) => {
+    const postId = resolvePostId(postData);
+    if (!postId) {
+      return thunkAPI.rejectWithValue({
+        status: 400,
+        message: "Post ID is required",
+      });
+    }
+
     try {
-      const postId = postData?.post_id || postData?.postId;
       const response = await clientServer.get("/get_comments", {
         params: {
           post_id: postId,
@@ -162,16 +195,41 @@ export const getAllComments = createAsyncThunk(
 // Create a top-level comment or nested reply when parentCommentId is provided
 export const postComment = createAsyncThunk(
   "post/postComment",
-  async ({ post_id, commentBody, parentCommentId = null }, thunkAPI) => {
+  async ({ post_id, postId, commentBody, parentCommentId = null } = {}, thunkAPI) => {
+    const targetId = resolvePostId(post_id || postId);
+    const trimmedBody = String(commentBody ?? "").trim();
+
+    if (!targetId) {
+      return thunkAPI.rejectWithValue({
+        status: 400,
+        message: "Post ID is required",
+      });
+    }
+    if (!trimmedBody) {
+      return thunkAPI.rejectWithValue({
+        status: 400,
+        message: "Comment cannot be empty",
+      });
+    }
+
     try {
       const response = await clientServer.post("/comment", {
-        post_id,
-        postId: post_id,
-        commentBody,
-        body: commentBody,
+        post_id: targetId,
+        postId: targetId,
+        commentBody: trimmedBody,
+        body: trimmedBody,
         ...(parentCommentId ? { parentCommentId } : {}),
       });
-      return response.data;
+      const data =
+        response.data && typeof response.data === "object"
+          ? response.data
+          : { data: response.data };
+
+      return thunkAPI.fulfillWithValue({
+        ...data,
+        post_id: targetId,
+        parentCommentId: parentCommentId || null,
+      });
     } catch (e) {
       return thunkAPI.rejectWithValue(normalizeError(e));
     }
@@ -182,14 +240,29 @@ export const postComment = createAsyncThunk(
 export const sharePost = createAsyncThunk(
   "post/sharePost",
   async ({ post_id, postId, body = "" } = {}, thunkAPI) => {
+    const targetId = resolvePostId(post_id || postId);
+    if (!targetId) {
+      return thunkAPI.rejectWithValue({
+        status: 400,
+        message: "Post ID is required",
+      });
+    }
+
     try {
-      const targetId = post_id || postId;
       const response = await clientServer.post("/share_post", {
         post_id: targetId,
         postId: targetId,
-        body,
+        body: String(body ?? ""),
       });
-      return response.data;
+      const data =
+        response.data && typeof response.data === "object"
+          ? response.data
+          : { data: response.data };
+
+      return thunkAPI.fulfillWithValue({
+        ...data,
+        post_id: targetId,
+      });
     } catch (e) {
       return thunkAPI.rejectWithValue(normalizeError(e));
     }

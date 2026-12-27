@@ -276,6 +276,15 @@ export default function MessagesPage() {
               : item
           )
         );
+
+        const token =
+          typeof window !== "undefined" ? localStorage.getItem("token") : null;
+        if (socketRef.current?.connected) {
+          socketRef.current.emit("mark_seen", {
+            ...(token ? { token } : {}),
+            senderId: targetUser._id,
+          });
+        }
       } catch (err) {
         if (err.response?.status === 401) {
           router.replace("/login");
@@ -320,23 +329,34 @@ export default function MessagesPage() {
         });
       });
 
+      socket.on("connect_error", (err) => {
+        if (err?.message?.toLowerCase().includes("unauthorized")) {
+          window.dispatchEvent(new Event("auth:unauthorized"));
+        }
+      });
+
       socket.on("online_users", (ids) => {
         setOnlineUserIds(Array.isArray(ids) ? ids.map(String) : []);
       });
 
       socket.on("receive_message", (msg) => {
+        const senderId = String(msg?.senderId?._id || msg?.senderId || "");
+        const receiverId = String(msg?.receiverId?._id || msg?.receiverId || "");
         const normalizedMsg = {
           ...msg,
+          senderId,
+          receiverId,
           createdAt: msg.createdAt || msg.timestamp || new Date().toISOString(),
         };
 
         const currentActive = activeUserRef.current;
         const isForCurrentChat =
           currentActive &&
-          (String(normalizedMsg.senderId) === String(currentActive._id) ||
-            String(normalizedMsg.receiverId) === String(currentActive._id));
+          (senderId === String(currentActive._id) ||
+            receiverId === String(currentActive._id));
 
         if (isForCurrentChat) {
+          setErrorMsg("");
           setMessages((prev) => {
             const exists = prev.some(
               (m) => String(m._id) === String(normalizedMsg._id)
@@ -360,7 +380,8 @@ export default function MessagesPage() {
         if (!byUserId) return;
         setMessages((prev) =>
           prev.map((m) =>
-            String(m.receiverId) === String(byUserId) && !m.seen
+            String(m.receiverId?._id || m.receiverId) === String(byUserId) &&
+            !m.seen
               ? { ...m, seen: true }
               : m
           )
@@ -480,7 +501,9 @@ export default function MessagesPage() {
   const activeUid = currentUserId || currentUserIdRef.current;
   const profileHref = activeUser?.username
     ? `/view_profile/${activeUser.username}`
-    : "/profile";
+    : activeUser?._id
+      ? `/view_profile/${activeUser._id}`
+      : "/profile";
 
   return (
     <UserLayout>

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useRouter } from 'next/router'
 import { useDispatch, useSelector } from 'react-redux'
 import * as postActions from '@/config/redux/action/postAction'
@@ -147,6 +147,7 @@ export default function Dashboard() {
   const [actionError, setActionError] = useState('')
   const [needsEmailVerification, setNeedsEmailVerification] = useState(false)
   const [isLikingPostId, setIsLikingPostId] = useState(null)
+  const [isLoadingCommentsPostId, setIsLoadingCommentsPostId] = useState(null)
   const [isSubmittingComment, setIsSubmittingComment] = useState(false)
 
   // Refs guard one-time feed bootstrap and deep-linked post focus
@@ -298,27 +299,64 @@ export default function Dashboard() {
     }
   }, [openMenuPostId])
 
-  // Keyboard navigation for the photo lightbox
+  const closeCommentsModal = () => {
+    setCommentText('')
+    setReplyTarget(null)
+    setReplyText('')
+    dispatch(resetpostId())
+  }
+
+  // Unified Escape & ArrowLeft/ArrowRight navigation across open overlays
   useEffect(() => {
-    if (!lightbox) return
+    const hasOpenModal =
+      Boolean(lightbox) ||
+      Boolean(deleteTargetPost) ||
+      Boolean(editingPost) ||
+      postsState.postId !== ''
+
+    if (!hasOpenModal) return
+
     const onKeyDown = (e) => {
-      if (e.key === 'Escape') setLightbox(null)
-      if (e.key === 'ArrowRight') {
-        setLightbox((prev) =>
-          prev ? { ...prev, index: (prev.index + 1) % prev.urls.length } : null
-        )
+      if (e.key === 'Escape') {
+        if (lightbox) {
+          setLightbox(null)
+          return
+        }
+        if (deleteTargetPost && !isDeleting) {
+          setDeleteTargetPost(null)
+          return
+        }
+        if (editingPost && !isSavingEdit) {
+          setEditingPost(null)
+          setEditBody('')
+          return
+        }
+        if (postsState.postId !== '') {
+          closeCommentsModal()
+        }
+        return
       }
-      if (e.key === 'ArrowLeft') {
-        setLightbox((prev) =>
-          prev
-            ? { ...prev, index: (prev.index - 1 + prev.urls.length) % prev.urls.length }
-            : null
-        )
+
+      if (lightbox && lightbox.urls.length > 1) {
+        if (e.key === 'ArrowRight') {
+          setLightbox((prev) =>
+            prev ? { ...prev, index: (prev.index + 1) % prev.urls.length } : null
+          )
+        }
+        if (e.key === 'ArrowLeft') {
+          setLightbox((prev) =>
+            prev
+              ? { ...prev, index: (prev.index - 1 + prev.urls.length) % prev.urls.length }
+              : null
+          )
+        }
       }
     }
+
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [lightbox])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lightbox, deleteTargetPost, isDeleting, editingPost, isSavingEdit, postsState.postId])
 
   const handleOpenProfile = (user) => {
     const username = user?.username?.trim()
@@ -378,7 +416,8 @@ export default function Dashboard() {
   }
 
   const handleCopyPostLink = async (post) => {
-    const postUrl = `${window.location.origin}/dashboard?postId=${post._id}`
+    const origin = typeof window !== 'undefined' ? window.location.origin : ''
+    const postUrl = `${origin}/dashboard?postId=${post._id}`
     try {
       await navigator.clipboard.writeText(postUrl)
       setCopiedPostId(post._id)
@@ -427,6 +466,16 @@ export default function Dashboard() {
       }
     } finally {
       setIsLikingPostId(null)
+    }
+  }
+
+  const handleOpenComments = async (postId) => {
+    if (!postId || isLoadingCommentsPostId) return
+    setIsLoadingCommentsPostId(postId)
+    try {
+      await dispatch(getAllComments({ post_id: postId }))
+    } finally {
+      setIsLoadingCommentsPostId(null)
     }
   }
 
@@ -480,10 +529,161 @@ export default function Dashboard() {
     }
   }
 
-  const closeCommentsModal = () => {
-    setReplyTarget(null)
-    setReplyText('')
-    dispatch(resetpostId())
+  // Group comments into top-level threads and nested replies
+  const { topLevelComments, repliesByParent, orphanReplies } = useMemo(() => {
+    const list = Array.isArray(postsState.comments) ? postsState.comments : []
+    const idSet = new Set(list.map((c) => String(c._id)))
+    const topLevel = []
+    const repliesMap = {}
+    const orphans = []
+
+    for (const comm of list) {
+      const parentId = comm?.parentCommentId ? String(comm.parentCommentId) : ''
+      if (!parentId) {
+        topLevel.push(comm)
+      } else if (idSet.has(parentId)) {
+        if (!repliesMap[parentId]) repliesMap[parentId] = []
+        repliesMap[parentId].push(comm)
+      } else {
+        orphans.push(comm)
+      }
+    }
+
+    return {
+      topLevelComments: topLevel,
+      repliesByParent: repliesMap,
+      orphanReplies: orphans,
+    }
+  }, [postsState.comments])
+
+  const renderCommentItem = (comm, isReply = false) => {
+    const commenter = comm.userId || {}
+    const commenterName = commenter.name || 'User'
+    const commenterHeadline =
+      comm.userProfile?.currentPost ||
+      comm.userProfile?.headline ||
+      commenter.currentPost ||
+      commenter.headline ||
+      ''
+    const commentTimeLabel = formatPostTime(comm.createdAt)
+    const commentTimeTitle = comm.createdAt
+      ? new Date(comm.createdAt).toLocaleString('en-IN')
+      : ''
+    const isSelectedForReply =
+      replyTarget && String(replyTarget.commentId) === String(comm._id)
+
+    return (
+      <div
+        key={comm._id}
+        className={styles.singleCommentItem}
+        style={
+          isReply
+            ? {
+                marginLeft: '36px',
+                paddingLeft: '12px',
+                borderLeft: '2px solid #cbd5e1',
+              }
+            : undefined
+        }
+      >
+        <img
+          src={resolveAvatarUrl(commenter)}
+          alt={commenterName}
+          className={styles.commentUserAvatar}
+          onClick={() => handleOpenProfile(commenter)}
+          onError={(e) => {
+            e.currentTarget.onerror = null
+            e.currentTarget.src = DEFAULT_AVATAR
+          }}
+          style={{ cursor: 'pointer' }}
+        />
+        <div className={styles.commentContentBubble} style={{ flex: 1, minWidth: 0 }}>
+          <div
+            className={styles.commentUserInfo}
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'flex-start',
+              gap: '1px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() => handleOpenProfile(commenter)}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  padding: 0,
+                  margin: 0,
+                  fontWeight: 700,
+                  fontSize: '0.9rem',
+                  color: '#0f172a',
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                }}
+              >
+                {commenterName}
+              </button>
+              {commentTimeLabel && (
+                <span
+                  title={commentTimeTitle}
+                  style={{ color: '#6b7280', fontSize: '0.75rem' }}
+                >
+                  - {commentTimeLabel}
+                </span>
+              )}
+            </div>
+            {commenterHeadline && (
+              <span
+                className={styles.commentUserHandle}
+                style={{
+                  fontSize: '0.75rem',
+                  color: '#6b7280',
+                  maxWidth: '100%',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+                title={commenterHeadline}
+              >
+                {commenterHeadline}
+              </span>
+            )}
+          </div>
+
+          <p className={styles.commentBodyText} style={{ marginTop: '0.35rem' }}>
+            {comm.comment || comm.body}
+          </p>
+
+          <div style={{ marginTop: '0.35rem' }}>
+            <button
+              type="button"
+              onClick={() => {
+                if (isSelectedForReply) {
+                  setReplyTarget(null)
+                  setReplyText('')
+                } else {
+                  setReplyTarget({ commentId: comm._id, name: commenterName })
+                  setReplyText('')
+                }
+              }}
+              style={{
+                background: 'none',
+                border: 'none',
+                padding: 0,
+                fontSize: '0.78rem',
+                fontWeight: 600,
+                color: isSelectedForReply ? '#0a66c2' : '#475569',
+                cursor: 'pointer',
+              }}
+            >
+              Reply
+            </button>
+          </div>
+        </div>
+      </div>
+    )
   }
 
   // Adaptive photo grid (1, 2, 3, or 4+ with +N overflow tile) and broken-image filtering
@@ -715,6 +915,7 @@ export default function Dashboard() {
               </div>
               <button
                 type="button"
+                aria-label="Dismiss error"
                 onClick={() => {
                   setActionError('')
                   setNeedsEmailVerification(false)
@@ -946,7 +1147,11 @@ export default function Dashboard() {
               {postsState.posts?.map((post) => {
                 const pic = resolveAvatarUrl(post.userId)
                 const postOwnerId = post.userId?._id || post.userId
-                const isOwner = String(postOwnerId) === String(currentLoggedInId)
+                const isOwner = Boolean(
+                  postOwnerId &&
+                    currentLoggedInId &&
+                    String(postOwnerId) === String(currentLoggedInId)
+                )
                 const isHighlighted = targetPostId && String(post._id) === targetPostId
                 const displayBody =
                   localEditedBodies[post._id] !== undefined
@@ -965,8 +1170,8 @@ export default function Dashboard() {
                   typeof post.comments === 'number'
                     ? post.comments
                     : Array.isArray(post.comments)
-                    ? post.comments.length
-                    : 0
+                      ? post.comments.length
+                      : 0
 
                 const postTimeLabel = formatPostTime(post.createdAt)
                 const postTimeTitle = post.createdAt
@@ -1161,9 +1366,12 @@ export default function Dashboard() {
                     {renderPostMediaCollage(post)}
 
                     <div className={styles.optionsContainer}>
-                      <div
+                      <button
+                        type="button"
+                        disabled={isLikingPostId === post._id}
                         onClick={() => handleToggleLike(post._id)}
                         className={styles.singleoption__optioncontainer}
+                        style={{ background: 'none', border: 'none' }}
                       >
                         <svg
                           xmlns="http://www.w3.org/2000/svg"
@@ -1176,24 +1384,29 @@ export default function Dashboard() {
                           <path strokeLinecap="round" strokeLinejoin="round" d="M6.633 10.25c.806 0 1.533-.446 2.031-1.08a9.041 9.041 0 0 1 2.861-2.4c.723-.384 1.35-.956 1.653-1.715a4.498 4.498 0 0 0 .322-1.672V2.75a.75.75 0 0 1 .75-.75 2.25 2.25 0 0 1 2.25 2.25c0 1.152-.26 2.243-.723 3.218-.266.558.107 1.282.725 1.282m0 0h3.126c1.026 0 1.945.694 2.054 1.715.045.422.068.85.068 1.285a11.95 11.95 0 0 1-2.649 7.521c-.388.482-.987.729-1.605.729H13.48c-.483 0-.964-.078-1.423-.23l-3.114-1.04a4.501 4.501 0 0 0-1.423-.23H5.904m10.598-9.75H14.25M5.904 18.5c.083.205.173.405.27.602.197.4-.078.898-.523.898h-.908c-.889 0-1.713-.518-1.972-1.368a12 12 0 0 1-.521-3.507c0-1.553.295-3.036.831-4.398C3.387 9.953 4.167 9.5 5 9.5h1.053c.472 0 .745.556.5.96a8.958 8.958 0 0 0-1.302 4.665c0 1.194.232 2.333.654 3.375Z" />
                         </svg>
                         <p>{likesCount}</p>
-                      </div>
+                      </button>
 
-                      <div
-                        onClick={() => {
-                          dispatch(getAllComments({ post_id: post._id }))
-                        }}
+                      <button
+                        type="button"
+                        disabled={isLoadingCommentsPostId === post._id}
+                        onClick={() => handleOpenComments(post._id)}
                         className={styles.singleoption__optioncontainer}
+                        style={{ background: 'none', border: 'none' }}
                       >
                         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor">
                           <path strokeLinecap="round" strokeLinejoin="round" d="M12 20.25c4.97 0 9-3.694 9-8.25s-4.03-8.25-9-8.25S3 7.444 3 12c0 2.104.859 4.023 2.273 5.48.432.447.74 1.04.586 1.641a4.483 4.483 0 0 1-.923 1.785A5.969 5.969 0 0 0 6 21c1.282 0 2.47-.402 3.445-1.087.81.22 1.668.337 2.555.337Z" />
                         </svg>
                         <p>{commentsCount}</p>
-                      </div>
+                      </button>
 
-                      <div
+                      <button
+                        type="button"
+                        aria-label="Share post"
                         onClick={async () => {
-                          const postUrl = `${window.location.origin}/dashboard?postId=${post._id}`
-                          if (navigator.share) {
+                          const origin =
+                            typeof window !== 'undefined' ? window.location.origin : ''
+                          const postUrl = `${origin}/dashboard?postId=${post._id}`
+                          if (typeof navigator !== 'undefined' && navigator.share) {
                             try {
                               await navigator.share({
                                 title: 'CareerLoop Post',
@@ -1214,11 +1427,17 @@ export default function Dashboard() {
                           }
                         }}
                         className={styles.singleoption__optioncontainer}
+                        style={{ background: 'none', border: 'none' }}
                       >
                         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor">
                           <path strokeLinecap="round" strokeLinejoin="round" d="M7.217 10.907a2.25 2.25 0 1 0 0 2.186m0-2.186c.18.324.283.696.283 1.093s-.103.77-.283 1.093m0-2.186 9.566-5.314m-9.566 7.5 9.566 5.314m0 0a2.25 2.25 0 1 0 3.935 2.186 2.25 2.25 0 0 0-3.935-2.186Zm0-12.814a2.25 2.25 0 1 0 3.933-2.185 2.25 2.25 0 0 0-3.933 2.185Z" />
                         </svg>
-                      </div>
+                        {copiedPostId === post._id && (
+                          <span style={{ fontSize: '0.78rem', fontWeight: 600 }}>
+                            Copied
+                          </span>
+                        )}
+                      </button>
                     </div>
                   </div>
                 )
@@ -1404,6 +1623,7 @@ export default function Dashboard() {
             >
               <button
                 type="button"
+                aria-label="Close photo viewer"
                 onClick={() => setLightbox(null)}
                 style={{
                   position: 'fixed',
@@ -1425,6 +1645,7 @@ export default function Dashboard() {
               {lightbox.urls.length > 1 && (
                 <button
                   type="button"
+                  aria-label="Previous photo"
                   onClick={(e) => {
                     e.stopPropagation()
                     setLightbox((prev) => ({
@@ -1464,6 +1685,7 @@ export default function Dashboard() {
               {lightbox.urls.length > 1 && (
                 <button
                   type="button"
+                  aria-label="Next photo"
                   onClick={(e) => {
                     e.stopPropagation()
                     setLightbox((prev) => ({
@@ -1512,6 +1734,7 @@ export default function Dashboard() {
                   <h3>Comments</h3>
                   <button
                     type="button"
+                    aria-label="Close comments"
                     onClick={closeCommentsModal}
                     className={styles.closeCommentBtn}
                   >
@@ -1564,6 +1787,7 @@ export default function Dashboard() {
                       <span>Replying to {replyTarget.name}</span>
                       <button
                         type="button"
+                        aria-label="Cancel reply"
                         onClick={() => {
                           setReplyTarget(null)
                           setReplyText('')
@@ -1607,124 +1831,18 @@ export default function Dashboard() {
                 )}
 
                 <div className={styles.commentsList}>
-                  {postsState.comments && postsState.comments.length > 0 ? (
-                    postsState.comments.map((comm) => {
-                      const commenter = comm.userId || {}
-                      const commenterName = commenter.name || 'User'
-                      const commenterHeadline =
-                        comm.userProfile?.currentPost ||
-                        comm.userProfile?.headline ||
-                        commenter.currentPost ||
-                        commenter.headline ||
-                        ''
-                      const commentTimeLabel = formatPostTime(comm.createdAt)
-                      const commentTimeTitle = comm.createdAt
-                        ? new Date(comm.createdAt).toLocaleString('en-IN')
-                        : ''
-                      const isSelectedForReply =
-                        replyTarget && String(replyTarget.commentId) === String(comm._id)
-
-                      return (
-                        <div key={comm._id} className={styles.singleCommentItem}>
-                          <img
-                            src={resolveAvatarUrl(commenter)}
-                            alt={commenterName}
-                            className={styles.commentUserAvatar}
-                            onClick={() => handleOpenProfile(commenter)}
-                            onError={(e) => {
-                              e.currentTarget.onerror = null
-                              e.currentTarget.src = DEFAULT_AVATAR
-                            }}
-                            style={{ cursor: 'pointer' }}
-                          />
-                          <div className={styles.commentContentBubble} style={{ flex: 1, minWidth: 0 }}>
-                            <div
-                              className={styles.commentUserInfo}
-                              style={{
-                                display: 'flex',
-                                flexDirection: 'column',
-                                alignItems: 'flex-start',
-                                gap: '1px',
-                              }}
-                            >
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenProfile(commenter)}
-                                  style={{
-                                    background: 'none',
-                                    border: 'none',
-                                    padding: 0,
-                                    margin: 0,
-                                    fontWeight: 700,
-                                    fontSize: '0.9rem',
-                                    color: '#0f172a',
-                                    cursor: 'pointer',
-                                    textAlign: 'left',
-                                  }}
-                                >
-                                  {commenterName}
-                                </button>
-                                {commentTimeLabel && (
-                                  <span
-                                    title={commentTimeTitle}
-                                    style={{ color: '#6b7280', fontSize: '0.75rem' }}
-                                  >
-                                    - {commentTimeLabel}
-                                  </span>
-                                )}
-                              </div>
-                              {commenterHeadline && (
-                                <span
-                                  className={styles.commentUserHandle}
-                                  style={{
-                                    fontSize: '0.75rem',
-                                    color: '#6b7280',
-                                    maxWidth: '100%',
-                                    whiteSpace: 'nowrap',
-                                    overflow: 'hidden',
-                                    textOverflow: 'ellipsis',
-                                  }}
-                                  title={commenterHeadline}
-                                >
-                                  {commenterHeadline}
-                                </span>
-                              )}
-                            </div>
-
-                            <p className={styles.commentBodyText} style={{ marginTop: '0.35rem' }}>
-                              {comm.comment || comm.body}
-                            </p>
-
-                            <div style={{ marginTop: '0.35rem' }}>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (isSelectedForReply) {
-                                    setReplyTarget(null)
-                                    setReplyText('')
-                                  } else {
-                                    setReplyTarget({ commentId: comm._id, name: commenterName })
-                                    setReplyText('')
-                                  }
-                                }}
-                                style={{
-                                  background: 'none',
-                                  border: 'none',
-                                  padding: 0,
-                                  fontSize: '0.78rem',
-                                  fontWeight: 600,
-                                  color: isSelectedForReply ? '#0a66c2' : '#475569',
-                                  cursor: 'pointer',
-                                }}
-                              >
-                                Reply
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      )
-                    })
+                  {topLevelComments.length > 0 || orphanReplies.length > 0 ? (
+                    <>
+                      {topLevelComments.map((comm) => (
+                        <React.Fragment key={comm._id}>
+                          {renderCommentItem(comm, false)}
+                          {(repliesByParent[String(comm._id)] || []).map((reply) =>
+                            renderCommentItem(reply, true)
+                          )}
+                        </React.Fragment>
+                      ))}
+                      {orphanReplies.map((comm) => renderCommentItem(comm, true))}
+                    </>
                   ) : (
                     <p className={styles.noCommentsText}>No comments yet. Be the first to comment!</p>
                   )}

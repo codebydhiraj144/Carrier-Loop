@@ -125,6 +125,7 @@ export default function ViewProfile() {
   const [connectStatus, setConnectStatus] = useState('Connect');
   const [isSending, setIsSending] = useState(false);
   const [commentText, setCommentText] = useState('');
+  const [isSubmittingComment, setIsSubmittingComment] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
   const [expandedProjects, setExpandedProjects] = useState({});
 
@@ -355,7 +356,7 @@ export default function ViewProfile() {
   }, [openMenuPostId, pendingDeletePostId, isDeletingPost]);
 
   useEffect(() => {
-    if (!lightbox) return;
+    if (!lightbox?.urls?.length) return;
     const onKeyDown = (e) => {
       if (e.key === 'Escape') setLightbox(null);
       if (e.key === 'ArrowRight') {
@@ -378,7 +379,7 @@ export default function ViewProfile() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [lightbox]);
+  }, [lightbox?.urls?.length]);
 
   const handleSendConnection = async () => {
     const token = localStorage.getItem('token');
@@ -459,16 +460,23 @@ export default function ViewProfile() {
   };
 
   const handleAddComment = async () => {
-    if (!commentText.trim() || !postsState.postId) return;
-    await dispatch(
-      postComment({
-        post_id: postsState.postId,
-        commentBody: commentText.trim(),
-      })
-    );
-    setCommentText('');
-    dispatch(getAllComments({ post_id: postsState.postId }));
-    dispatch(getAllposts());
+    if (!commentText.trim() || !postsState.postId || isSubmittingComment) return;
+    setIsSubmittingComment(true);
+    try {
+      await dispatch(
+        postComment({
+          post_id: postsState.postId,
+          commentBody: commentText.trim(),
+        })
+      );
+      setCommentText('');
+      await Promise.all([
+        dispatch(getAllComments({ post_id: postsState.postId })),
+        dispatch(getAllposts()),
+      ]);
+    } finally {
+      setIsSubmittingComment(false);
+    }
   };
 
   const postsArray = Array.isArray(postsState.posts)
@@ -570,7 +578,10 @@ export default function ViewProfile() {
 
     if (mediaItems.length === 1) {
       return (
-        <div className={styles.singleCard__image}>
+        <div
+          className={styles.singleCard__image}
+          onClick={() => setLightbox({ urls, index: 0 })}
+        >
           {renderTileImage(mediaItems[0], 'post-media', {
             cursor: 'pointer',
             width: 'auto',
@@ -697,6 +708,14 @@ export default function ViewProfile() {
         ? `Recruiter · ${viewedCompany}`
         : 'Recruiter · Hiring Workspace'
       : '');
+
+  const lightboxUrls = Array.isArray(lightbox?.urls) ? lightbox.urls : [];
+  const safeLightboxIndex =
+    lightboxUrls.length > 0
+      ? ((lightbox.index % lightboxUrls.length) + lightboxUrls.length) %
+        lightboxUrls.length
+      : 0;
+  const activeLightboxUrl = lightboxUrls[safeLightboxIndex] || '';
 
   return (
     <UserLayout>
@@ -1014,11 +1033,11 @@ export default function ViewProfile() {
                       <div className={styles.section}>
                         <h3>Certifications & Licenses</h3>
                         {userProfile.certifications.map((cert, idx) => {
+                          const isCertObj =
+                            typeof cert === 'object' && cert !== null;
                           const certMeta = [
-                            typeof cert === 'object' ? cert.issuer : '',
-                            typeof cert === 'object'
-                              ? cert.issueDate || cert.year
-                              : '',
+                            isCertObj ? cert.issuer : '',
+                            isCertObj ? cert.issueDate || cert.year : '',
                           ]
                             .filter(Boolean)
                             .join(' • ');
@@ -1034,7 +1053,7 @@ export default function ViewProfile() {
                               }}
                             >
                               <strong>
-                                {typeof cert === 'string' ? cert : cert.title}
+                                {isCertObj ? cert.title : cert}
                               </strong>
                               {certMeta && (
                                 <div
@@ -1235,9 +1254,12 @@ export default function ViewProfile() {
                 <div className={styles.postsContainer}>
                   {userPosts.length > 0 ? (
                     userPosts.map((post) => {
-                      const isOwner =
-                        String(post.userId?._id || post.userId) ===
-                        String(currentLoggedInId);
+                      const postAuthorId = String(
+                        post?.userId?._id || post?.userId || ''
+                      ).trim();
+                      const isOwner = Boolean(currentLoggedInId && postAuthorId)
+                        ? postAuthorId === String(currentLoggedInId).trim()
+                        : false;
                       const isLikedByMe =
                         Array.isArray(post.likes) &&
                         post.likes.some(
@@ -1313,6 +1335,7 @@ export default function ViewProfile() {
                                   <button
                                     type="button"
                                     aria-label="More post options"
+                                    aria-expanded={openMenuPostId === post._id}
                                     onClick={() =>
                                       setOpenMenuPostId((prev) =>
                                         prev === post._id ? null : post._id
@@ -1340,6 +1363,7 @@ export default function ViewProfile() {
 
                                   {openMenuPostId === post._id && (
                                     <div
+                                      role="menu"
                                       style={{
                                         position: 'absolute',
                                         top: '36px',
@@ -1356,11 +1380,14 @@ export default function ViewProfile() {
                                     >
                                       <button
                                         type="button"
+                                        role="menuitem"
                                         onClick={async () => {
                                           const postUrl = `${window.location.origin}/dashboard?postId=${post._id}`;
-                                          await navigator.clipboard?.writeText(
-                                            postUrl
-                                          );
+                                          try {
+                                            await navigator.clipboard?.writeText(
+                                              postUrl
+                                            );
+                                          } catch (_) {}
                                           setOpenMenuPostId(null);
                                         }}
                                         style={{
@@ -1381,6 +1408,7 @@ export default function ViewProfile() {
                                       {isOwner && (
                                         <button
                                           type="button"
+                                          role="menuitem"
                                           onClick={() => {
                                             setOpenMenuPostId(null);
                                             setPendingDeletePostId(post._id);
@@ -1427,9 +1455,15 @@ export default function ViewProfile() {
                           {renderPostMedia(post)}
 
                           <div className={styles.optionsContainer}>
-                            <div
+                            <button
+                              type="button"
                               onClick={() => handleToggleLike(post._id)}
                               className={styles.singleoption__optioncontainer}
+                              style={{
+                                background: 'none',
+                                border: 'none',
+                                cursor: 'pointer',
+                              }}
                             >
                               <svg
                                 xmlns="http://www.w3.org/2000/svg"
@@ -1449,14 +1483,20 @@ export default function ViewProfile() {
                                   d="M6.633 10.25c.806 0 1.533-.446 2.031-1.08a9.041 9.041 0 0 1 2.861-2.4c.723-.384 1.35-.956 1.653-1.715a4.498 4.498 0 0 0 .322-1.672V2.75a.75.75 0 0 1 .75-.75 2.25 2.25 0 0 1 2.25 2.25c0 1.152-.26 2.243-.723 3.218-.266.558.107 1.282.725 1.282m0 0h3.126c1.026 0 1.945.694 2.054 1.715.045.422.068.85.068 1.285a11.95 11.95 0 0 1-2.649 7.521c-.388.482-.987.729-1.605.729H13.48c-.483 0-.964-.078-1.423-.23l-3.114-1.04a4.501 4.501 0 0 0-1.423-.23H5.904m10.598-9.75H14.25M5.904 18.5c.083.205.173.405.27.602.197.4-.078.898-.523.898h-.908c-.889 0-1.713-.518-1.972-1.368a12 12 0 0 1-.521-3.507c0-1.553.295-3.036.831-4.398C3.387 9.953 4.167 9.5 5 9.5h1.053c.472 0 .745.556.5.96a8.958 8.958 0 0 0-1.302 4.665c0 1.194.232 2.333.654 3.375Z"
                                 />
                               </svg>
-                              <p>{likesCount}</p>
-                            </div>
+                              <span>{likesCount}</span>
+                            </button>
 
-                            <div
+                            <button
+                              type="button"
                               onClick={() => {
                                 dispatch(getAllComments({ post_id: post._id }));
                               }}
                               className={styles.singleoption__optioncontainer}
+                              style={{
+                                background: 'none',
+                                border: 'none',
+                                cursor: 'pointer',
+                              }}
                             >
                               <svg
                                 xmlns="http://www.w3.org/2000/svg"
@@ -1472,10 +1512,12 @@ export default function ViewProfile() {
                                   d="M12 20.25c4.97 0 9-3.694 9-8.25s-4.03-8.25-9-8.25S3 7.444 3 12c0 2.104.859 4.023 2.273 5.48.432.447.74 1.04.586 1.641a4.483 4.483 0 0 1-.923 1.785A5.969 5.969 0 0 0 6 21c1.282 0 2.47-.402 3.445-1.087.81.22 1.668.337 2.555.337Z"
                                 />
                               </svg>
-                              <p>{commentsCount}</p>
-                            </div>
+                              <span>{commentsCount}</span>
+                            </button>
 
-                            <div
+                            <button
+                              type="button"
+                              aria-label="Share post"
                               onClick={async () => {
                                 const postUrl = `${window.location.origin}/dashboard?postId=${post._id}`;
                                 if (navigator.share) {
@@ -1485,13 +1527,19 @@ export default function ViewProfile() {
                                       text: post.body,
                                       url: postUrl,
                                     });
+                                    return;
                                   } catch (_) {}
-                                } else {
-                                  await navigator.clipboard.writeText(postUrl);
-                                  alert('Post link copied to clipboard!');
                                 }
+                                try {
+                                  await navigator.clipboard?.writeText(postUrl);
+                                } catch (_) {}
                               }}
                               className={styles.singleoption__optioncontainer}
+                              style={{
+                                background: 'none',
+                                border: 'none',
+                                cursor: 'pointer',
+                              }}
                             >
                               <svg
                                 xmlns="http://www.w3.org/2000/svg"
@@ -1507,7 +1555,7 @@ export default function ViewProfile() {
                                   d="M7.217 10.907a2.25 2.25 0 1 0 0 2.186m0-2.186c.18.324.283.696.283 1.093s-.103.77-.283 1.093m0-2.186 9.566-5.314m-9.566 7.5 9.566 5.314m0 0a2.25 2.25 0 1 0 3.935 2.186 2.25 2.25 0 0 0-3.935-2.186Zm0-12.814a2.25 2.25 0 1 0 3.933-2.185 2.25 2.25 0 0 0-3.933 2.185Z"
                                 />
                               </svg>
-                            </div>
+                            </button>
                           </div>
                         </div>
                       );
@@ -1595,7 +1643,7 @@ export default function ViewProfile() {
           )}
 
           {/* Full-screen photo lightbox with prev/next navigation */}
-          {lightbox && (
+          {activeLightboxUrl && (
             <div
               onClick={() => setLightbox(null)}
               style={{
@@ -1630,7 +1678,7 @@ export default function ViewProfile() {
                 ✕
               </button>
 
-              {lightbox.urls.length > 1 && (
+              {lightboxUrls.length > 1 && (
                 <button
                   type="button"
                   aria-label="Previous photo"
@@ -1639,7 +1687,8 @@ export default function ViewProfile() {
                     setLightbox((prev) => ({
                       ...prev,
                       index:
-                        (prev.index - 1 + prev.urls.length) % prev.urls.length,
+                        (prev.index - 1 + lightboxUrls.length) %
+                        lightboxUrls.length,
                     }));
                   }}
                   style={{
@@ -1660,8 +1709,8 @@ export default function ViewProfile() {
               )}
 
               <img
-                src={lightbox.urls[lightbox.index]}
-                alt={`Photo ${lightbox.index + 1}`}
+                src={activeLightboxUrl}
+                alt={`Photo ${safeLightboxIndex + 1}`}
                 onClick={(e) => e.stopPropagation()}
                 style={{
                   maxWidth: '90vw',
@@ -1671,7 +1720,7 @@ export default function ViewProfile() {
                 }}
               />
 
-              {lightbox.urls.length > 1 && (
+              {lightboxUrls.length > 1 && (
                 <button
                   type="button"
                   aria-label="Next photo"
@@ -1679,7 +1728,7 @@ export default function ViewProfile() {
                     e.stopPropagation();
                     setLightbox((prev) => ({
                       ...prev,
-                      index: (prev.index + 1) % prev.urls.length,
+                      index: (prev.index + 1) % lightboxUrls.length,
                     }));
                   }}
                   style={{
@@ -1708,7 +1757,7 @@ export default function ViewProfile() {
                   fontWeight: 600,
                 }}
               >
-                {lightbox.index + 1} / {lightbox.urls.length}
+                {safeLightboxIndex + 1} / {lightboxUrls.length}
               </div>
             </div>
           )}
@@ -1727,6 +1776,7 @@ export default function ViewProfile() {
                   <h3>Comments</h3>
                   <button
                     type="button"
+                    aria-label="Close comments"
                     onClick={() => dispatch(resetpostId())}
                     className={styles.closeCommentBtn}
                   >
@@ -1741,16 +1791,20 @@ export default function ViewProfile() {
                     value={commentText}
                     onChange={(e) => setCommentText(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter') handleAddComment();
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddComment();
+                      }
                     }}
                     className={styles.commentInputField}
                   />
                   <button
                     type="button"
+                    disabled={isSubmittingComment}
                     onClick={handleAddComment}
                     className={styles.commentSubmitBtn}
                   >
-                    Post
+                    {isSubmittingComment ? 'Posting...' : 'Post'}
                   </button>
                 </div>
 

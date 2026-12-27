@@ -22,6 +22,9 @@ const initialState = {
   connectionRequest: [],
   all_users: [],
   isLoading: false,
+  loginLoading: false,
+  googleLoading: false,
+  registerLoading: false,
   isError: false,
   isSuccess: false,
   loggedIn: false,
@@ -92,6 +95,7 @@ const authSlice = createSlice({
       // --- Login ---
       .addCase(loginUser.pending, (state) => {
         state.isLoading = true;
+        state.loginLoading = true;
         state.isError = false;
         state.isSuccess = false;
         state.message = "Signing you in...";
@@ -104,6 +108,7 @@ const authSlice = createSlice({
         ).toLowerCase();
 
         state.isLoading = false;
+        state.loginLoading = false;
         state.isError = false;
         state.isSuccess = true;
         state.user = userObj;
@@ -116,6 +121,7 @@ const authSlice = createSlice({
       })
       .addCase(loginUser.rejected, (state, action) => {
         state.isLoading = false;
+        state.loginLoading = false;
         state.isError = true;
         state.isSuccess = false;
         state.loggedIn = false;
@@ -126,6 +132,7 @@ const authSlice = createSlice({
       // --- Google Sign-In ---
       .addCase(googleAuthUser.pending, (state) => {
         state.isLoading = true;
+        state.googleLoading = true;
         state.isError = false;
         state.isSuccess = false;
         state.message = "Signing in with Google...";
@@ -138,6 +145,7 @@ const authSlice = createSlice({
         ).toLowerCase();
 
         state.isLoading = false;
+        state.googleLoading = false;
         state.isError = false;
         state.isSuccess = true;
         state.user = userObj;
@@ -150,6 +158,7 @@ const authSlice = createSlice({
       })
       .addCase(googleAuthUser.rejected, (state, action) => {
         state.isLoading = false;
+        state.googleLoading = false;
         state.isError = true;
         state.isSuccess = false;
         state.loggedIn = false;
@@ -163,6 +172,7 @@ const authSlice = createSlice({
       // --- Register ---
       .addCase(registerUser.pending, (state) => {
         state.isLoading = true;
+        state.registerLoading = true;
         state.isError = false;
         state.isSuccess = false;
         state.message = "Registering you...";
@@ -175,6 +185,7 @@ const authSlice = createSlice({
         ).toLowerCase();
 
         state.isLoading = false;
+        state.registerLoading = false;
         state.isError = false;
         state.isSuccess = true;
         state.user = userObj;
@@ -189,6 +200,7 @@ const authSlice = createSlice({
       })
       .addCase(registerUser.rejected, (state, action) => {
         state.isLoading = false;
+        state.registerLoading = false;
         state.isError = true;
         state.isSuccess = false;
         state.loggedIn = false;
@@ -307,8 +319,8 @@ const authSlice = createSlice({
           "Failed to load profile"
         );
 
-        // Only clear the session on an actual 401 (expired/revoked token)
-        if (status === 401) {
+        // Clear session state on expired/revoked or forbidden auth responses
+        if (status === 401 || status === 403) {
           state.loggedIn = false;
           state.isTokenThere = false;
           state.profileFetched = false;
@@ -343,8 +355,9 @@ const authSlice = createSlice({
 
       // --- Accept / Ignore Connection Request ---
       .addCase(acceptConnectionRequest.fulfilled, (state, action) => {
+        const targetId = String(action.payload?.requestId || "");
         state.connectionRequest = state.connectionRequest.filter(
-          (req) => req._id !== action.payload.requestId
+          (req) => String(req?._id || req?.id || "") !== targetId
         );
       });
   },

@@ -21,11 +21,14 @@ export default function ResetPasswordPage() {
     if (!router.isReady) return;
     if (!token) {
       setError("Reset token is missing. Request a new reset link.");
+    } else {
+      setError("");
     }
   }, [router.isReady, token]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (loading) return;
     setError("");
     setSuccess("");
 
@@ -72,9 +75,15 @@ export default function ResetPasswordPage() {
       <main style={{ maxWidth: 440, margin: "80px auto", padding: 24 }}>
         <h1 style={{ marginBottom: 16 }}>Set New Password</h1>
 
-        {error && <p style={{ color: "red", marginBottom: 12 }}>{error}</p>}
+        {error && (
+          <p role="alert" style={{ color: "red", marginBottom: 12 }}>
+            {error}
+          </p>
+        )}
         {success && (
-          <p style={{ color: "green", marginBottom: 12 }}>{success}</p>
+          <p role="status" style={{ color: "green", marginBottom: 12 }}>
+            {success}
+          </p>
         )}
 
         {!success ? (
@@ -84,6 +93,7 @@ export default function ResetPasswordPage() {
           >
             <input
               type="password"
+              autoComplete="new-password"
               placeholder="New password (min 6 characters)"
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
@@ -91,6 +101,7 @@ export default function ResetPasswordPage() {
             />
             <input
               type="password"
+              autoComplete="new-password"
               placeholder="Confirm new password"
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}
@@ -106,7 +117,8 @@ export default function ResetPasswordPage() {
                 background: "#0a66c2",
                 color: "#fff",
                 fontWeight: 600,
-                cursor: "pointer",
+                cursor: loading || !token ? "not-allowed" : "pointer",
+                opacity: loading || !token ? 0.65 : 1,
               }}
             >
               {loading ? "Updating..." : "Reset Password"}

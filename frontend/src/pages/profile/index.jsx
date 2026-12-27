@@ -119,6 +119,26 @@ function formatPostTime(dateValue) {
   });
 }
 
+function ProfileModal({ title, isOpen, busy, onClose, children }) {
+  if (!isOpen) return null;
+  return (
+    <div
+      className={styles.modalOverlay}
+      onClick={() => {
+        if (!busy) onClose();
+      }}
+    >
+      <div
+        className={styles.modalContent}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h3>{title}</h3>
+        {children}
+      </div>
+    </div>
+  );
+}
+
 export default function ProfilePage() {
   const router = useRouter();
   const dispatch = useDispatch();
@@ -147,6 +167,7 @@ export default function ProfilePage() {
   const [localAvatarPreview, setLocalAvatarPreview] = useState(null);
   const [localBannerPreview, setLocalBannerPreview] = useState(null);
   const [commentText, setCommentText] = useState('');
+  const [isSubmittingComment, setIsSubmittingComment] = useState(false);
   const [brokenMediaKeys, setBrokenMediaKeys] = useState({});
   const [lightbox, setLightbox] = useState(null);
 
@@ -265,9 +286,65 @@ export default function ProfilePage() {
   }, [openMenuPostId]);
 
   useEffect(() => {
-    if (!lightbox) return;
     const onKeyDown = (e) => {
-      if (e.key === 'Escape') setLightbox(null);
+      if (e.key !== 'Escape') return;
+      if (lightbox) {
+        setLightbox(null);
+        return;
+      }
+      if (openMenuPostId) {
+        setOpenMenuPostId(null);
+        return;
+      }
+      if (isSavingProfile || isSavingEdit || isDeleting) return;
+      if (editingPost) {
+        setEditingPost(null);
+        setEditBody('');
+      } else if (deleteTargetPost) {
+        setDeleteTargetPost(null);
+      } else if (isEditIntroOpen) {
+        setIsEditIntroOpen(false);
+      } else if (isAddAboutOpen) {
+        setIsAddAboutOpen(false);
+      } else if (isAddWorkOpen) {
+        setIsAddWorkOpen(false);
+      } else if (isAddEduOpen) {
+        setIsAddEduOpen(false);
+      } else if (isAddProjectOpen) {
+        setIsAddProjectOpen(false);
+      } else if (isAddSkillOpen) {
+        setIsAddSkillOpen(false);
+      } else if (isAddCertOpen) {
+        setIsAddCertOpen(false);
+      } else if (postsState.postId) {
+        dispatch(resetpostId());
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    lightbox,
+    openMenuPostId,
+    isSavingProfile,
+    isSavingEdit,
+    isDeleting,
+    editingPost,
+    deleteTargetPost,
+    isEditIntroOpen,
+    isAddAboutOpen,
+    isAddWorkOpen,
+    isAddEduOpen,
+    isAddProjectOpen,
+    isAddSkillOpen,
+    isAddCertOpen,
+    postsState.postId,
+    dispatch,
+  ]);
+
+  useEffect(() => {
+    if (!lightbox?.urls?.length) return;
+    const onKeyDown = (e) => {
       if (e.key === 'ArrowRight') {
         setLightbox((prev) =>
           prev ? { ...prev, index: (prev.index + 1) % prev.urls.length } : null
@@ -276,14 +353,17 @@ export default function ProfilePage() {
       if (e.key === 'ArrowLeft') {
         setLightbox((prev) =>
           prev
-            ? { ...prev, index: (prev.index - 1 + prev.urls.length) % prev.urls.length }
+            ? {
+                ...prev,
+                index: (prev.index - 1 + prev.urls.length) % prev.urls.length,
+              }
             : null
         );
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [lightbox]);
+  }, [lightbox?.urls?.length]);
 
   const rawAuth = authState.user || authState.profile || {};
   const profile =
@@ -764,13 +844,23 @@ export default function ProfilePage() {
   };
 
   const handleAddComment = async () => {
-    if (!commentText.trim() || !postsState.postId) return;
-    await dispatch(
-      postComment({ post_id: postsState.postId, commentBody: commentText })
-    );
-    setCommentText('');
-    dispatch(getAllComments({ post_id: postsState.postId }));
-    dispatch(getAllposts());
+    if (!commentText.trim() || !postsState.postId || isSubmittingComment) return;
+    setIsSubmittingComment(true);
+    try {
+      await dispatch(
+        postComment({
+          post_id: postsState.postId,
+          commentBody: commentText.trim(),
+        })
+      );
+      setCommentText('');
+      await Promise.all([
+        dispatch(getAllComments({ post_id: postsState.postId })),
+        dispatch(getAllposts()),
+      ]);
+    } finally {
+      setIsSubmittingComment(false);
+    }
   };
 
   const commentsList = Array.isArray(postsState.comments)
@@ -834,7 +924,10 @@ export default function ProfilePage() {
 
     if (mediaItems.length === 1) {
       return (
-        <div className={styles.singleCard__image}>
+        <div
+          className={styles.singleCard__image}
+          onClick={() => setLightbox({ urls, index: 0 })}
+        >
           {renderTileImage(mediaItems[0], 'post-media', {
             cursor: 'pointer',
             width: 'auto',
@@ -946,6 +1039,14 @@ export default function ProfilePage() {
     );
   };
 
+  const lightboxUrls = Array.isArray(lightbox?.urls) ? lightbox.urls : [];
+  const safeLightboxIndex =
+    lightboxUrls.length > 0
+      ? ((lightbox.index % lightboxUrls.length) + lightboxUrls.length) %
+        lightboxUrls.length
+      : 0;
+  const activeLightboxUrl = lightboxUrls[safeLightboxIndex] || '';
+
   return (
     <UserLayout>
       <DashboardLayout>
@@ -976,7 +1077,8 @@ export default function ProfilePage() {
               accept="image/*"
               onChange={handleBannerChange}
             />
-            <div
+            <button
+              type="button"
               onClick={() => bannerInputRef.current?.click()}
               style={{
                 position: 'absolute',
@@ -985,6 +1087,7 @@ export default function ProfilePage() {
                 cursor: 'pointer',
                 background: 'rgba(0, 0, 0, 0.6)',
                 color: '#fff',
+                border: 'none',
                 padding: '6px 12px',
                 borderRadius: '6px',
                 fontSize: '0.85rem',
@@ -995,7 +1098,7 @@ export default function ProfilePage() {
               }}
             >
               ✏️ Change Cover
-            </div>
+            </button>
 
             <input
               type="file"
@@ -1004,13 +1107,20 @@ export default function ProfilePage() {
               accept="image/*"
               onChange={handleAvatarChange}
             />
-            <div
+            <button
+              type="button"
+              aria-label="Change profile picture"
               className={styles.avatarWrapper}
               onClick={(e) => {
                 e.stopPropagation();
                 fileInputRef.current?.click();
               }}
-              style={{ cursor: 'pointer' }}
+              style={{
+                cursor: 'pointer',
+                background: 'transparent',
+                border: 'none',
+                padding: 0,
+              }}
               title="Click to change profile picture"
             >
               <img
@@ -1023,7 +1133,7 @@ export default function ProfilePage() {
                 }}
               />
               <div className={styles.avatarOverlay}>Change</div>
-            </div>
+            </button>
           </div>
 
           {/* Profile Header Details */}
@@ -1070,6 +1180,7 @@ export default function ProfilePage() {
             <div className={styles.headerActions}>
               <button
                 type="button"
+                aria-label="Edit Intro"
                 className={styles.editPencilBtn}
                 onClick={() => {
                   setEditFormData({
@@ -1195,6 +1306,7 @@ export default function ProfilePage() {
                     >
                       <button
                         type="button"
+                        aria-label="Remove Bio"
                         className={styles.deleteBtn}
                         onClick={async () => {
                           try {
@@ -1304,6 +1416,7 @@ export default function ProfilePage() {
                         >
                           <button
                             type="button"
+                            aria-label="Remove Project"
                             className={styles.deleteBtn}
                             onClick={() => handleDeleteProject(idx)}
                             title="Remove Project"
@@ -1449,6 +1562,7 @@ export default function ProfilePage() {
                       >
                         <button
                           type="button"
+                          aria-label="Remove Experience"
                           className={styles.deleteBtn}
                           onClick={() => handleDeleteWork(idx)}
                           title="Remove Experience"
@@ -1484,6 +1598,7 @@ export default function ProfilePage() {
                       >
                         <button
                           type="button"
+                          aria-label="Remove Education"
                           className={styles.deleteBtn}
                           onClick={() => handleDeleteEducation(idx)}
                           title="Remove Education"
@@ -1520,6 +1635,7 @@ export default function ProfilePage() {
                       >
                         <button
                           type="button"
+                          aria-label="Remove Certification"
                           className={styles.deleteBtn}
                           onClick={() => handleDeleteCertification(idx)}
                           title="Remove Certification"
@@ -1529,10 +1645,12 @@ export default function ProfilePage() {
                         <h4 className={styles.cardTitle}>
                           {typeof cert === 'string' ? cert : cert.title}
                         </h4>
-                        <p className={styles.cardSubtitle}>
-                          {cert.issuer ? `${cert.issuer}` : ''}{' '}
-                          {cert.issueDate ? `(${cert.issueDate})` : ''}
-                        </p>
+                        {typeof cert === 'object' && cert && (
+                          <p className={styles.cardSubtitle}>
+                            {cert.issuer ? `${cert.issuer}` : ''}{' '}
+                            {cert.issueDate ? `(${cert.issueDate})` : ''}
+                          </p>
+                        )}
                       </div>
                     ))}
                 </div>
@@ -1571,6 +1689,7 @@ export default function ProfilePage() {
                     <span>{skill}</span>
                     <button
                       type="button"
+                      aria-label={`Remove ${skill}`}
                       onClick={() => handleDeleteSkill(skill)}
                       style={{
                         border: 'none',
@@ -1627,6 +1746,19 @@ export default function ProfilePage() {
                     localEditedBodies[post._id] !== undefined
                       ? localEditedBodies[post._id]
                       : post.body;
+
+                  const postAuthorId = String(
+                    post?.userId?._id ||
+                      post?.userId?.id ||
+                      (typeof post?.userId === 'string' ? post.userId : '') ||
+                      post?.user?._id ||
+                      post?.user ||
+                      ''
+                  ).trim();
+                  const isOwnPost =
+                    Boolean(currentLoggedInId && postAuthorId)
+                      ? postAuthorId === currentLoggedInId
+                      : true;
 
                   return (
                     <div key={post._id} className={styles.singleCard}>
@@ -1748,49 +1880,53 @@ export default function ProfilePage() {
                                       : 'Copy link to post'}
                                   </button>
 
-                                  <button
-                                    type="button"
-                                    role="menuitem"
-                                    onClick={() => {
-                                      setOpenMenuPostId(null);
-                                      setEditingPost(post);
-                                      setEditBody(displayBody || '');
-                                    }}
-                                    style={{
-                                      width: '100%',
-                                      padding: '9px 14px',
-                                      border: 'none',
-                                      background: 'transparent',
-                                      color: '#0f172a',
-                                      fontSize: '0.88rem',
-                                      textAlign: 'left',
-                                      cursor: 'pointer',
-                                    }}
-                                  >
-                                    Edit post
-                                  </button>
+                                  {isOwnPost && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        role="menuitem"
+                                        onClick={() => {
+                                          setOpenMenuPostId(null);
+                                          setEditingPost(post);
+                                          setEditBody(displayBody || '');
+                                        }}
+                                        style={{
+                                          width: '100%',
+                                          padding: '9px 14px',
+                                          border: 'none',
+                                          background: 'transparent',
+                                          color: '#0f172a',
+                                          fontSize: '0.88rem',
+                                          textAlign: 'left',
+                                          cursor: 'pointer',
+                                        }}
+                                      >
+                                        Edit post
+                                      </button>
 
-                                  <button
-                                    type="button"
-                                    role="menuitem"
-                                    onClick={() => {
-                                      setOpenMenuPostId(null);
-                                      setDeleteTargetPost(post);
-                                    }}
-                                    style={{
-                                      width: '100%',
-                                      padding: '9px 14px',
-                                      border: 'none',
-                                      background: 'transparent',
-                                      color: '#dc2626',
-                                      fontWeight: 600,
-                                      fontSize: '0.88rem',
-                                      textAlign: 'left',
-                                      cursor: 'pointer',
-                                    }}
-                                  >
-                                    Delete post
-                                  </button>
+                                      <button
+                                        type="button"
+                                        role="menuitem"
+                                        onClick={() => {
+                                          setOpenMenuPostId(null);
+                                          setDeleteTargetPost(post);
+                                        }}
+                                        style={{
+                                          width: '100%',
+                                          padding: '9px 14px',
+                                          border: 'none',
+                                          background: 'transparent',
+                                          color: '#dc2626',
+                                          fontWeight: 600,
+                                          fontSize: '0.88rem',
+                                          textAlign: 'left',
+                                          cursor: 'pointer',
+                                        }}
+                                      >
+                                        Delete post
+                                      </button>
+                                    </>
+                                  )}
                                 </div>
                               )}
                             </div>
@@ -1814,9 +1950,15 @@ export default function ProfilePage() {
                       {renderPostMedia(post)}
 
                       <div className={styles.optionsContainer}>
-                        <div
+                        <button
+                          type="button"
                           onClick={() => handleToggleLike(post._id)}
                           className={styles.singleoption__optioncontainer}
+                          style={{
+                            background: 'none',
+                            border: 'none',
+                            cursor: 'pointer',
+                          }}
                         >
                           <svg
                             xmlns="http://www.w3.org/2000/svg"
@@ -1837,13 +1979,19 @@ export default function ProfilePage() {
                             />
                           </svg>
                           <p>{likesCount}</p>
-                        </div>
+                        </button>
 
-                        <div
+                        <button
+                          type="button"
                           onClick={() => {
                             dispatch(getAllComments({ post_id: post._id }));
                           }}
                           className={styles.singleoption__optioncontainer}
+                          style={{
+                            background: 'none',
+                            border: 'none',
+                            cursor: 'pointer',
+                          }}
                         >
                           <svg
                             xmlns="http://www.w3.org/2000/svg"
@@ -1860,9 +2008,11 @@ export default function ProfilePage() {
                             />
                           </svg>
                           <p>{commentsCount}</p>
-                        </div>
+                        </button>
 
-                        <div
+                        <button
+                          type="button"
+                          aria-label="Share post"
                           onClick={async () => {
                             const postUrl = `${window.location.origin}/dashboard?postId=${post._id}`;
                             if (navigator.share) {
@@ -1872,13 +2022,25 @@ export default function ProfilePage() {
                                   text: displayBody,
                                   url: postUrl,
                                 });
+                                return;
                               } catch {}
-                            } else {
-                              await navigator.clipboard.writeText(postUrl);
-                              alert('Post link copied to clipboard!');
                             }
+                            try {
+                              await navigator.clipboard.writeText(postUrl);
+                              setCopiedPostId(post._id);
+                              setTimeout(() => {
+                                setCopiedPostId((prev) =>
+                                  prev === post._id ? null : prev
+                                );
+                              }, 2000);
+                            } catch {}
                           }}
                           className={styles.singleoption__optioncontainer}
+                          style={{
+                            background: 'none',
+                            border: 'none',
+                            cursor: 'pointer',
+                          }}
                         >
                           <svg
                             xmlns="http://www.w3.org/2000/svg"
@@ -1894,7 +2056,7 @@ export default function ProfilePage() {
                               d="M7.217 10.907a2.25 2.25 0 1 0 0 2.186m0-2.186c.18.324.283.696.283 1.093s-.103.77-.283 1.093m0-2.186 9.566-5.314m-9.566 7.5 9.566 5.314m0 0a2.25 2.25 0 1 0 3.935 2.186 2.25 2.25 0 0 0-3.935-2.186Zm0-12.814a2.25 2.25 0 1 0 3.933-2.185 2.25 2.25 0 0 0-3.933 2.185Z"
                             />
                           </svg>
-                        </div>
+                        </button>
                       </div>
                     </div>
                   );
@@ -2072,7 +2234,7 @@ export default function ProfilePage() {
           )}
 
           {/* --- LIGHTBOX MODAL --- */}
-          {lightbox && (
+          {lightbox && activeLightboxUrl && (
             <div
               onClick={() => setLightbox(null)}
               style={{
@@ -2107,7 +2269,7 @@ export default function ProfilePage() {
                 ✕
               </button>
 
-              {lightbox.urls.length > 1 && (
+              {lightboxUrls.length > 1 && (
                 <button
                   type="button"
                   aria-label="Previous photo"
@@ -2115,7 +2277,9 @@ export default function ProfilePage() {
                     e.stopPropagation();
                     setLightbox((prev) => ({
                       ...prev,
-                      index: (prev.index - 1 + prev.urls.length) % prev.urls.length,
+                      index:
+                        (prev.index - 1 + lightboxUrls.length) %
+                        lightboxUrls.length,
                     }));
                   }}
                   style={{
@@ -2136,8 +2300,8 @@ export default function ProfilePage() {
               )}
 
               <img
-                src={lightbox.urls[lightbox.index]}
-                alt={`Photo ${lightbox.index + 1}`}
+                src={activeLightboxUrl}
+                alt={`Photo ${safeLightboxIndex + 1}`}
                 onClick={(e) => e.stopPropagation()}
                 style={{
                   maxWidth: '90vw',
@@ -2147,7 +2311,7 @@ export default function ProfilePage() {
                 }}
               />
 
-              {lightbox.urls.length > 1 && (
+              {lightboxUrls.length > 1 && (
                 <button
                   type="button"
                   aria-label="Next photo"
@@ -2155,7 +2319,7 @@ export default function ProfilePage() {
                     e.stopPropagation();
                     setLightbox((prev) => ({
                       ...prev,
-                      index: (prev.index + 1) % prev.urls.length,
+                      index: (prev.index + 1) % lightboxUrls.length,
                     }));
                   }}
                   style={{
@@ -2184,517 +2348,451 @@ export default function ProfilePage() {
                   fontWeight: 600,
                 }}
               >
-                {lightbox.index + 1} / {lightbox.urls.length}
+                {safeLightboxIndex + 1} / {lightboxUrls.length}
               </div>
             </div>
           )}
 
           {/* --- EDIT INTRO MODAL --- */}
-          {isEditIntroOpen && (
-            <div
-              className={styles.modalOverlay}
-              onClick={() => {
-                if (!isSavingProfile) setIsEditIntroOpen(false);
-              }}
-            >
-              <div
-                className={styles.modalContent}
-                onClick={(e) => e.stopPropagation()}
-              >
-                <h3>Edit Profile & Resume Info</h3>
-                <form onSubmit={handleSaveIntro}>
-                  <div className={styles.formGroup}>
-                    <label>Name</label>
-                    <input
-                      type="text"
-                      className={styles.modalInput}
-                      value={editFormData.name}
-                      onChange={(e) =>
-                        setEditFormData({ ...editFormData, name: e.target.value })
-                      }
-                    />
-                  </div>
-                  <div className={styles.formGroup}>
-                    <label>Headline</label>
-                    <input
-                      type="text"
-                      className={styles.modalInput}
-                      value={editFormData.headline}
-                      onChange={(e) =>
-                        setEditFormData({
-                          ...editFormData,
-                          headline: e.target.value,
-                        })
-                      }
-                    />
-                  </div>
-                  <div className={styles.formGroup}>
-                    <label>Phone Number</label>
-                    <input
-                      type="text"
-                      className={styles.modalInput}
-                      value={editFormData.phone}
-                      onChange={(e) =>
-                        setEditFormData({ ...editFormData, phone: e.target.value })
-                      }
-                    />
-                  </div>
-                  <div className={styles.formGroup}>
-                    <label>Location</label>
-                    <input
-                      type="text"
-                      className={styles.modalInput}
-                      value={editFormData.location}
-                      onChange={(e) =>
-                        setEditFormData({
-                          ...editFormData,
-                          location: e.target.value,
-                        })
-                      }
-                    />
-                  </div>
-                  <div className={styles.formGroup}>
-                    <label>GitHub URL</label>
-                    <input
-                      type="text"
-                      className={styles.modalInput}
-                      value={editFormData.github}
-                      onChange={(e) =>
-                        setEditFormData({
-                          ...editFormData,
-                          github: e.target.value,
-                        })
-                      }
-                    />
-                  </div>
-                  <div className={styles.modalActions}>
-                    <button
-                      type="button"
-                      disabled={isSavingProfile}
-                      className={styles.cancelBtn}
-                      onClick={() => setIsEditIntroOpen(false)}
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={isSavingProfile}
-                      className={styles.saveBtn}
-                    >
-                      {isSavingProfile ? 'Saving...' : 'Save'}
-                    </button>
-                  </div>
-                </form>
+          <ProfileModal
+            title="Edit Profile & Resume Info"
+            isOpen={isEditIntroOpen}
+            busy={isSavingProfile}
+            onClose={() => setIsEditIntroOpen(false)}
+          >
+            <form onSubmit={handleSaveIntro}>
+              <div className={styles.formGroup}>
+                <label>Name</label>
+                <input
+                  type="text"
+                  className={styles.modalInput}
+                  value={editFormData.name}
+                  onChange={(e) =>
+                    setEditFormData({ ...editFormData, name: e.target.value })
+                  }
+                />
               </div>
-            </div>
-          )}
+              <div className={styles.formGroup}>
+                <label>Headline</label>
+                <input
+                  type="text"
+                  className={styles.modalInput}
+                  value={editFormData.headline}
+                  onChange={(e) =>
+                    setEditFormData({ ...editFormData, headline: e.target.value })
+                  }
+                />
+              </div>
+              <div className={styles.formGroup}>
+                <label>Phone Number</label>
+                <input
+                  type="text"
+                  className={styles.modalInput}
+                  value={editFormData.phone}
+                  onChange={(e) =>
+                    setEditFormData({ ...editFormData, phone: e.target.value })
+                  }
+                />
+              </div>
+              <div className={styles.formGroup}>
+                <label>Location</label>
+                <input
+                  type="text"
+                  className={styles.modalInput}
+                  value={editFormData.location}
+                  onChange={(e) =>
+                    setEditFormData({ ...editFormData, location: e.target.value })
+                  }
+                />
+              </div>
+              <div className={styles.formGroup}>
+                <label>GitHub URL</label>
+                <input
+                  type="text"
+                  className={styles.modalInput}
+                  value={editFormData.github}
+                  onChange={(e) =>
+                    setEditFormData({ ...editFormData, github: e.target.value })
+                  }
+                />
+              </div>
+              <div className={styles.modalActions}>
+                <button
+                  type="button"
+                  disabled={isSavingProfile}
+                  className={styles.cancelBtn}
+                  onClick={() => setIsEditIntroOpen(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingProfile}
+                  className={styles.saveBtn}
+                >
+                  {isSavingProfile ? 'Saving...' : 'Save'}
+                </button>
+              </div>
+            </form>
+          </ProfileModal>
 
           {/* --- DEDICATED ABOUT MODAL --- */}
-          {isAddAboutOpen && (
-            <div
-              className={styles.modalOverlay}
-              onClick={() => {
-                if (!isSavingProfile) setIsAddAboutOpen(false);
-              }}
-            >
-              <div
-                className={styles.modalContent}
-                onClick={(e) => e.stopPropagation()}
-              >
-                <h3>Edit About</h3>
-                <form onSubmit={handleAddAbout}>
-                  <div className={styles.formGroup}>
-                    <label>About</label>
-                    <textarea
-                      rows={6}
-                      className={styles.modalInput}
-                      value={aboutFormText}
-                      onChange={(e) => setAboutFormText(e.target.value)}
-                      placeholder="Write a comprehensive paragraph about your background..."
-                    />
-                  </div>
-                  <div className={styles.modalActions}>
-                    <button
-                      type="button"
-                      disabled={isSavingProfile}
-                      className={styles.cancelBtn}
-                      onClick={() => setIsAddAboutOpen(false)}
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={isSavingProfile}
-                      className={styles.saveBtn}
-                    >
-                      {isSavingProfile ? 'Saving...' : 'Save'}
-                    </button>
-                  </div>
-                </form>
+          <ProfileModal
+            title="Edit About"
+            isOpen={isAddAboutOpen}
+            busy={isSavingProfile}
+            onClose={() => setIsAddAboutOpen(false)}
+          >
+            <form onSubmit={handleAddAbout}>
+              <div className={styles.formGroup}>
+                <label>About</label>
+                <textarea
+                  rows={6}
+                  className={styles.modalInput}
+                  value={aboutFormText}
+                  onChange={(e) => setAboutFormText(e.target.value)}
+                  placeholder="Write a comprehensive paragraph about your background..."
+                />
               </div>
-            </div>
-          )}
+              <div className={styles.modalActions}>
+                <button
+                  type="button"
+                  disabled={isSavingProfile}
+                  className={styles.cancelBtn}
+                  onClick={() => setIsAddAboutOpen(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingProfile}
+                  className={styles.saveBtn}
+                >
+                  {isSavingProfile ? 'Saving...' : 'Save'}
+                </button>
+              </div>
+            </form>
+          </ProfileModal>
 
-          {isAddWorkOpen && (
-            <div
-              className={styles.modalOverlay}
-              onClick={() => {
-                if (!isSavingProfile) setIsAddWorkOpen(false);
-              }}
-            >
-              <div
-                className={styles.modalContent}
-                onClick={(e) => e.stopPropagation()}
-              >
-                <h3>Add Experience</h3>
-                <form onSubmit={handleAddWork}>
-                  <div className={styles.formGroup}>
-                    <label>Company</label>
-                    <input
-                      type="text"
-                      className={styles.modalInput}
-                      value={workForm.company}
-                      onChange={(e) =>
-                        setWorkForm({ ...workForm, company: e.target.value })
-                      }
-                      required
-                    />
-                  </div>
-                  <div className={styles.formGroup}>
-                    <label>Position</label>
-                    <input
-                      type="text"
-                      className={styles.modalInput}
-                      value={workForm.position}
-                      onChange={(e) =>
-                        setWorkForm({ ...workForm, position: e.target.value })
-                      }
-                      required
-                    />
-                  </div>
-                  <div className={styles.formGroup}>
-                    <label>Duration / Years</label>
-                    <input
-                      type="text"
-                      className={styles.modalInput}
-                      value={workForm.years}
-                      onChange={(e) =>
-                        setWorkForm({ ...workForm, years: e.target.value })
-                      }
-                      placeholder="e.g. 2024 - Present"
-                      required
-                    />
-                  </div>
-                  <div className={styles.modalActions}>
-                    <button
-                      type="button"
-                      disabled={isSavingProfile}
-                      className={styles.cancelBtn}
-                      onClick={() => setIsAddWorkOpen(false)}
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={isSavingProfile}
-                      className={styles.saveBtn}
-                    >
-                      {isSavingProfile ? 'Adding...' : 'Add'}
-                    </button>
-                  </div>
-                </form>
+          {/* --- ADD EXPERIENCE MODAL --- */}
+          <ProfileModal
+            title="Add Experience"
+            isOpen={isAddWorkOpen}
+            busy={isSavingProfile}
+            onClose={() => setIsAddWorkOpen(false)}
+          >
+            <form onSubmit={handleAddWork}>
+              <div className={styles.formGroup}>
+                <label>Company</label>
+                <input
+                  type="text"
+                  className={styles.modalInput}
+                  value={workForm.company}
+                  onChange={(e) =>
+                    setWorkForm({ ...workForm, company: e.target.value })
+                  }
+                  required
+                />
               </div>
-            </div>
-          )}
+              <div className={styles.formGroup}>
+                <label>Position</label>
+                <input
+                  type="text"
+                  className={styles.modalInput}
+                  value={workForm.position}
+                  onChange={(e) =>
+                    setWorkForm({ ...workForm, position: e.target.value })
+                  }
+                  required
+                />
+              </div>
+              <div className={styles.formGroup}>
+                <label>Duration / Years</label>
+                <input
+                  type="text"
+                  className={styles.modalInput}
+                  value={workForm.years}
+                  onChange={(e) =>
+                    setWorkForm({ ...workForm, years: e.target.value })
+                  }
+                  placeholder="e.g. 2024 - Present"
+                  required
+                />
+              </div>
+              <div className={styles.modalActions}>
+                <button
+                  type="button"
+                  disabled={isSavingProfile}
+                  className={styles.cancelBtn}
+                  onClick={() => setIsAddWorkOpen(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingProfile}
+                  className={styles.saveBtn}
+                >
+                  {isSavingProfile ? 'Adding...' : 'Add'}
+                </button>
+              </div>
+            </form>
+          </ProfileModal>
 
-          {isAddEduOpen && (
-            <div
-              className={styles.modalOverlay}
-              onClick={() => {
-                if (!isSavingProfile) setIsAddEduOpen(false);
-              }}
-            >
-              <div
-                className={styles.modalContent}
-                onClick={(e) => e.stopPropagation()}
-              >
-                <h3>Add Education</h3>
-                <form onSubmit={handleAddEducation}>
-                  <div className={styles.formGroup}>
-                    <label>School / University</label>
-                    <input
-                      type="text"
-                      className={styles.modalInput}
-                      value={eduForm.school}
-                      onChange={(e) =>
-                        setEduForm({ ...eduForm, school: e.target.value })
-                      }
-                      required
-                    />
-                  </div>
-                  <div className={styles.formGroup}>
-                    <label>Degree / Field of Study</label>
-                    <input
-                      type="text"
-                      className={styles.modalInput}
-                      value={eduForm.degree}
-                      onChange={(e) =>
-                        setEduForm({ ...eduForm, degree: e.target.value })
-                      }
-                      required
-                    />
-                  </div>
-                  <div className={styles.formGroup}>
-                    <label>Year</label>
-                    <input
-                      type="text"
-                      className={styles.modalInput}
-                      value={eduForm.year}
-                      onChange={(e) =>
-                        setEduForm({ ...eduForm, year: e.target.value })
-                      }
-                      placeholder="e.g. 2023 - 2027"
-                    />
-                  </div>
-                  <div className={styles.formGroup}>
-                    <label>Percentage / Grade</label>
-                    <input
-                      type="text"
-                      className={styles.modalInput}
-                      value={eduForm.percentage}
-                      onChange={(e) =>
-                        setEduForm({ ...eduForm, percentage: e.target.value })
-                      }
-                      placeholder="e.g. 85%"
-                    />
-                  </div>
-                  <div className={styles.modalActions}>
-                    <button
-                      type="button"
-                      disabled={isSavingProfile}
-                      className={styles.cancelBtn}
-                      onClick={() => setIsAddEduOpen(false)}
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={isSavingProfile}
-                      className={styles.saveBtn}
-                    >
-                      {isSavingProfile ? 'Adding...' : 'Add'}
-                    </button>
-                  </div>
-                </form>
+          {/* --- ADD EDUCATION MODAL --- */}
+          <ProfileModal
+            title="Add Education"
+            isOpen={isAddEduOpen}
+            busy={isSavingProfile}
+            onClose={() => setIsAddEduOpen(false)}
+          >
+            <form onSubmit={handleAddEducation}>
+              <div className={styles.formGroup}>
+                <label>School / University</label>
+                <input
+                  type="text"
+                  className={styles.modalInput}
+                  value={eduForm.school}
+                  onChange={(e) =>
+                    setEduForm({ ...eduForm, school: e.target.value })
+                  }
+                  required
+                />
               </div>
-            </div>
-          )}
+              <div className={styles.formGroup}>
+                <label>Degree / Field of Study</label>
+                <input
+                  type="text"
+                  className={styles.modalInput}
+                  value={eduForm.degree}
+                  onChange={(e) =>
+                    setEduForm({ ...eduForm, degree: e.target.value })
+                  }
+                  required
+                />
+              </div>
+              <div className={styles.formGroup}>
+                <label>Year</label>
+                <input
+                  type="text"
+                  className={styles.modalInput}
+                  value={eduForm.year}
+                  onChange={(e) =>
+                    setEduForm({ ...eduForm, year: e.target.value })
+                  }
+                  placeholder="e.g. 2023 - 2027"
+                />
+              </div>
+              <div className={styles.formGroup}>
+                <label>Percentage / Grade</label>
+                <input
+                  type="text"
+                  className={styles.modalInput}
+                  value={eduForm.percentage}
+                  onChange={(e) =>
+                    setEduForm({ ...eduForm, percentage: e.target.value })
+                  }
+                  placeholder="e.g. 85%"
+                />
+              </div>
+              <div className={styles.modalActions}>
+                <button
+                  type="button"
+                  disabled={isSavingProfile}
+                  className={styles.cancelBtn}
+                  onClick={() => setIsAddEduOpen(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingProfile}
+                  className={styles.saveBtn}
+                >
+                  {isSavingProfile ? 'Adding...' : 'Add'}
+                </button>
+              </div>
+            </form>
+          </ProfileModal>
 
-          {isAddProjectOpen && (
-            <div
-              className={styles.modalOverlay}
-              onClick={() => {
-                if (!isSavingProfile) setIsAddProjectOpen(false);
-              }}
-            >
-              <div
-                className={styles.modalContent}
-                onClick={(e) => e.stopPropagation()}
-              >
-                <h3>Add Project</h3>
-                <form onSubmit={handleAddProject}>
-                  <div className={styles.formGroup}>
-                    <label>Project Title</label>
-                    <input
-                      type="text"
-                      className={styles.modalInput}
-                      value={projectForm.title}
-                      onChange={(e) =>
-                        setProjectForm({
-                          ...projectForm,
-                          title: e.target.value,
-                        })
-                      }
-                      required
-                    />
-                  </div>
-                  <div className={styles.formGroup}>
-                    <label>Tech Stack</label>
-                    <input
-                      type="text"
-                      className={styles.modalInput}
-                      value={projectForm.techStack}
-                      onChange={(e) =>
-                        setProjectForm({
-                          ...projectForm,
-                          techStack: e.target.value,
-                        })
-                      }
-                      placeholder="React, Node.js, MongoDB"
-                    />
-                  </div>
-                  <div className={styles.formGroup}>
-                    <label>Description / Bullet Points</label>
-                    <textarea
-                      className={styles.modalInput}
-                      rows={3}
-                      value={projectForm.description}
-                      onChange={(e) =>
-                        setProjectForm({
-                          ...projectForm,
-                          description: e.target.value,
-                        })
-                      }
-                    />
-                  </div>
-                  <div className={styles.formGroup}>
-                    <label>Project Link</label>
-                    <input
-                      type="text"
-                      className={styles.modalInput}
-                      value={projectForm.link}
-                      onChange={(e) =>
-                        setProjectForm({ ...projectForm, link: e.target.value })
-                      }
-                      placeholder="https://..."
-                    />
-                  </div>
-                  <div className={styles.modalActions}>
-                    <button
-                      type="button"
-                      disabled={isSavingProfile}
-                      className={styles.cancelBtn}
-                      onClick={() => setIsAddProjectOpen(false)}
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={isSavingProfile}
-                      className={styles.saveBtn}
-                    >
-                      {isSavingProfile ? 'Adding...' : 'Add'}
-                    </button>
-                  </div>
-                </form>
+          {/* --- ADD PROJECT MODAL --- */}
+          <ProfileModal
+            title="Add Project"
+            isOpen={isAddProjectOpen}
+            busy={isSavingProfile}
+            onClose={() => setIsAddProjectOpen(false)}
+          >
+            <form onSubmit={handleAddProject}>
+              <div className={styles.formGroup}>
+                <label>Project Title</label>
+                <input
+                  type="text"
+                  className={styles.modalInput}
+                  value={projectForm.title}
+                  onChange={(e) =>
+                    setProjectForm({ ...projectForm, title: e.target.value })
+                  }
+                  required
+                />
               </div>
-            </div>
-          )}
+              <div className={styles.formGroup}>
+                <label>Tech Stack</label>
+                <input
+                  type="text"
+                  className={styles.modalInput}
+                  value={projectForm.techStack}
+                  onChange={(e) =>
+                    setProjectForm({ ...projectForm, techStack: e.target.value })
+                  }
+                  placeholder="React, Node.js, MongoDB"
+                />
+              </div>
+              <div className={styles.formGroup}>
+                <label>Description / Bullet Points</label>
+                <textarea
+                  className={styles.modalInput}
+                  rows={3}
+                  value={projectForm.description}
+                  onChange={(e) =>
+                    setProjectForm({
+                      ...projectForm,
+                      description: e.target.value,
+                    })
+                  }
+                />
+              </div>
+              <div className={styles.formGroup}>
+                <label>Project Link</label>
+                <input
+                  type="text"
+                  className={styles.modalInput}
+                  value={projectForm.link}
+                  onChange={(e) =>
+                    setProjectForm({ ...projectForm, link: e.target.value })
+                  }
+                  placeholder="https://..."
+                />
+              </div>
+              <div className={styles.modalActions}>
+                <button
+                  type="button"
+                  disabled={isSavingProfile}
+                  className={styles.cancelBtn}
+                  onClick={() => setIsAddProjectOpen(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingProfile}
+                  className={styles.saveBtn}
+                >
+                  {isSavingProfile ? 'Adding...' : 'Add'}
+                </button>
+              </div>
+            </form>
+          </ProfileModal>
 
-          {isAddSkillOpen && (
-            <div
-              className={styles.modalOverlay}
-              onClick={() => {
-                if (!isSavingProfile) setIsAddSkillOpen(false);
-              }}
-            >
-              <div
-                className={styles.modalContent}
-                onClick={(e) => e.stopPropagation()}
-              >
-                <h3>Add Skill</h3>
-                <form onSubmit={handleAddSkill}>
-                  <div className={styles.formGroup}>
-                    <label>Skill Name</label>
-                    <input
-                      type="text"
-                      className={styles.modalInput}
-                      value={skillInput}
-                      onChange={(e) => setSkillInput(e.target.value)}
-                      required
-                    />
-                  </div>
-                  <div className={styles.modalActions}>
-                    <button
-                      type="button"
-                      disabled={isSavingProfile}
-                      className={styles.cancelBtn}
-                      onClick={() => setIsAddSkillOpen(false)}
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={isSavingProfile}
-                      className={styles.saveBtn}
-                    >
-                      {isSavingProfile ? 'Adding...' : 'Add'}
-                    </button>
-                  </div>
-                </form>
+          {/* --- ADD SKILL MODAL --- */}
+          <ProfileModal
+            title="Add Skill"
+            isOpen={isAddSkillOpen}
+            busy={isSavingProfile}
+            onClose={() => setIsAddSkillOpen(false)}
+          >
+            <form onSubmit={handleAddSkill}>
+              <div className={styles.formGroup}>
+                <label>Skill Name</label>
+                <input
+                  type="text"
+                  className={styles.modalInput}
+                  value={skillInput}
+                  onChange={(e) => setSkillInput(e.target.value)}
+                  required
+                />
               </div>
-            </div>
-          )}
+              <div className={styles.modalActions}>
+                <button
+                  type="button"
+                  disabled={isSavingProfile}
+                  className={styles.cancelBtn}
+                  onClick={() => setIsAddSkillOpen(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingProfile}
+                  className={styles.saveBtn}
+                >
+                  {isSavingProfile ? 'Adding...' : 'Add'}
+                </button>
+              </div>
+            </form>
+          </ProfileModal>
 
-          {isAddCertOpen && (
-            <div
-              className={styles.modalOverlay}
-              onClick={() => {
-                if (!isSavingProfile) setIsAddCertOpen(false);
-              }}
-            >
-              <div
-                className={styles.modalContent}
-                onClick={(e) => e.stopPropagation()}
-              >
-                <h3>Add Certification</h3>
-                <form onSubmit={handleAddCertification}>
-                  <div className={styles.formGroup}>
-                    <label>Certification Title</label>
-                    <input
-                      type="text"
-                      className={styles.modalInput}
-                      value={certForm.title}
-                      onChange={(e) =>
-                        setCertForm({ ...certForm, title: e.target.value })
-                      }
-                      required
-                    />
-                  </div>
-                  <div className={styles.formGroup}>
-                    <label>Issuer</label>
-                    <input
-                      type="text"
-                      className={styles.modalInput}
-                      value={certForm.issuer}
-                      onChange={(e) =>
-                        setCertForm({ ...certForm, issuer: e.target.value })
-                      }
-                    />
-                  </div>
-                  <div className={styles.formGroup}>
-                    <label>Issue Date</label>
-                    <input
-                      type="text"
-                      className={styles.modalInput}
-                      value={certForm.issueDate}
-                      onChange={(e) =>
-                        setCertForm({ ...certForm, issueDate: e.target.value })
-                      }
-                      placeholder="e.g. 2025"
-                    />
-                  </div>
-                  <div className={styles.modalActions}>
-                    <button
-                      type="button"
-                      disabled={isSavingProfile}
-                      className={styles.cancelBtn}
-                      onClick={() => setIsAddCertOpen(false)}
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={isSavingProfile}
-                      className={styles.saveBtn}
-                    >
-                      {isSavingProfile ? 'Adding...' : 'Add'}
-                    </button>
-                  </div>
-                </form>
+          {/* --- ADD CERTIFICATION MODAL --- */}
+          <ProfileModal
+            title="Add Certification"
+            isOpen={isAddCertOpen}
+            busy={isSavingProfile}
+            onClose={() => setIsAddCertOpen(false)}
+          >
+            <form onSubmit={handleAddCertification}>
+              <div className={styles.formGroup}>
+                <label>Certification Title</label>
+                <input
+                  type="text"
+                  className={styles.modalInput}
+                  value={certForm.title}
+                  onChange={(e) =>
+                    setCertForm({ ...certForm, title: e.target.value })
+                  }
+                  required
+                />
               </div>
-            </div>
-          )}
+              <div className={styles.formGroup}>
+                <label>Issuer</label>
+                <input
+                  type="text"
+                  className={styles.modalInput}
+                  value={certForm.issuer}
+                  onChange={(e) =>
+                    setCertForm({ ...certForm, issuer: e.target.value })
+                  }
+                />
+              </div>
+              <div className={styles.formGroup}>
+                <label>Issue Date</label>
+                <input
+                  type="text"
+                  className={styles.modalInput}
+                  value={certForm.issueDate}
+                  onChange={(e) =>
+                    setCertForm({ ...certForm, issueDate: e.target.value })
+                  }
+                  placeholder="e.g. 2025"
+                />
+              </div>
+              <div className={styles.modalActions}>
+                <button
+                  type="button"
+                  disabled={isSavingProfile}
+                  className={styles.cancelBtn}
+                  onClick={() => setIsAddCertOpen(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingProfile}
+                  className={styles.saveBtn}
+                >
+                  {isSavingProfile ? 'Adding...' : 'Add'}
+                </button>
+              </div>
+            </form>
+          </ProfileModal>
 
           {/* Comments Modal Overlay */}
           {Boolean(postsState.postId) && (
@@ -2710,6 +2808,7 @@ export default function ProfilePage() {
                   <h3>Comments</h3>
                   <button
                     type="button"
+                    aria-label="Close comments"
                     onClick={() => dispatch(resetpostId())}
                     className={styles.closeCommentBtn}
                   >
@@ -2724,16 +2823,20 @@ export default function ProfilePage() {
                     value={commentText}
                     onChange={(e) => setCommentText(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter') handleAddComment();
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddComment();
+                      }
                     }}
                     className={styles.commentInputField}
                   />
                   <button
                     type="button"
+                    disabled={isSubmittingComment}
                     onClick={handleAddComment}
                     className={styles.commentSubmitBtn}
                   >
-                    Post
+                    {isSubmittingComment ? 'Posting...' : 'Post'}
                   </button>
                 </div>
 

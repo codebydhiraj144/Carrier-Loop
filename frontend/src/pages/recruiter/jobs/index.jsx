@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/router";
 import axios from "axios";
 import UserLayout from "@/layout/UserLayout";
@@ -38,6 +38,17 @@ const formatDateTime = (value) => {
   });
 };
 
+const getSavedStorageKey = () => {
+  if (typeof window === "undefined") return "savedJobs";
+  try {
+    const savedUser = JSON.parse(localStorage.getItem("user") || "null");
+    const uid = savedUser?._id || savedUser?.id || "";
+    return uid ? `savedJobs_${uid}` : "savedJobs";
+  } catch (_) {
+    return "savedJobs";
+  }
+};
+
 export default function StudentJobsPage() {
   const router = useRouter();
 
@@ -56,6 +67,8 @@ export default function StudentJobsPage() {
   const [applyingJobId, setApplyingJobId] = useState(null);
   const [feedback, setFeedback] = useState({ type: "", text: "" });
 
+  const loadSeqRef = useRef(0);
+
   // Require a token before rendering the student board; hydrate bookmarked IDs from localStorage
   useEffect(() => {
     const savedToken = localStorage.getItem("token");
@@ -66,7 +79,10 @@ export default function StudentJobsPage() {
     setToken(savedToken);
 
     try {
-      const parsedSaved = JSON.parse(localStorage.getItem("savedJobs") || "[]");
+      const key = getSavedStorageKey();
+      const parsedSaved = JSON.parse(
+        localStorage.getItem(key) || localStorage.getItem("savedJobs") || "[]"
+      );
       if (Array.isArray(parsedSaved)) {
         setSavedIds(parsedSaved.map(String));
       }
@@ -77,6 +93,7 @@ export default function StudentJobsPage() {
   const loadBoardData = useCallback(
     async (authToken) => {
       if (!authToken) return;
+      const seq = ++loadSeqRef.current;
       setLoading(true);
       try {
         const config = getAuthConfig(authToken);
@@ -86,6 +103,7 @@ export default function StudentJobsPage() {
             .get(`${API_BASE}/applications/me`, config)
             .catch(() => ({ data: { applications: [] } })),
         ]);
+        if (seq !== loadSeqRef.current) return;
 
         const jobList = jobsRes.data?.jobs || jobsRes.data || [];
         const appList = appsRes.data?.applications || appsRes.data || [];
@@ -93,13 +111,16 @@ export default function StudentJobsPage() {
         setJobs(Array.isArray(jobList) ? jobList : []);
         setApplications(Array.isArray(appList) ? appList : []);
       } catch (err) {
+        if (seq !== loadSeqRef.current) return;
         if (err?.response?.status === 401) {
           router.replace("/login");
           return;
         }
         setFeedback({ type: "error", text: "Failed to load jobs board." });
       } finally {
-        setLoading(false);
+        if (seq === loadSeqRef.current) {
+          setLoading(false);
+        }
       }
     },
     [router]
@@ -110,6 +131,9 @@ export default function StudentJobsPage() {
     if (token) {
       loadBoardData(token);
     }
+    return () => {
+      loadSeqRef.current += 1;
+    };
   }, [token, loadBoardData]);
 
   // Quick lookup: jobId -> application record
@@ -199,7 +223,7 @@ export default function StudentJobsPage() {
       const exists = prev.includes(key);
       const next = exists ? prev.filter((id) => id !== key) : [...prev, key];
       try {
-        localStorage.setItem("savedJobs", JSON.stringify(next));
+        localStorage.setItem(getSavedStorageKey(), JSON.stringify(next));
       } catch (_) {}
       return next;
     });
@@ -274,7 +298,7 @@ export default function StudentJobsPage() {
               className={styles.search}
             />
 
-            <div className={styles.tabs}>
+            <div className={styles.tabs} role="group" aria-label="Filter jobs">
               {[
                 { id: "all", label: "All" },
                 { id: "Internship", label: "Internship" },
@@ -285,10 +309,12 @@ export default function StudentJobsPage() {
                 <button
                   key={tab.id}
                   type="button"
+                  aria-pressed={activeFilter === tab.id}
                   onClick={() => {
                     setActiveFilter(tab.id);
                     setSelectedJobId(null);
                     setCoverNote("");
+                    setFeedback({ type: "", text: "" });
                   }}
                   className={`${styles.tab} ${
                     activeFilter === tab.id ? styles.tabActive : ""
@@ -303,6 +329,7 @@ export default function StudentJobsPage() {
           {/* Status or error banner */}
           {feedback.text && (
             <div
+              role={feedback.type === "error" ? "alert" : "status"}
               className={
                 feedback.type === "error"
                   ? styles.errorBanner
@@ -370,6 +397,7 @@ export default function StudentJobsPage() {
                       </div>
                       <button
                         type="button"
+                        aria-pressed={isSaved}
                         onClick={(e) => {
                           e.stopPropagation();
                           toggleSaveJob(id);
@@ -405,7 +433,7 @@ export default function StudentJobsPage() {
                         {selectedApp?.createdAt && (
                           <span>
                             {" "}
-                            • Applied {formatDateTime(selectedApp.createdAt)}
+                            - Applied {formatDateTime(selectedApp.createdAt)}
                           </span>
                         )}
                       </div>
@@ -458,6 +486,7 @@ export default function StudentJobsPage() {
 
                     <button
                       type="button"
+                      aria-pressed={savedSet.has(String(selectedJob._id))}
                       onClick={() => toggleSaveJob(selectedJob._id)}
                       className={styles.outlineBtn}
                     >

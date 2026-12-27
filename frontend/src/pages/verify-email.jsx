@@ -6,25 +6,32 @@ const API_BASE = (
 ).replace(/\/+$/, "");
 
 function syncVerifiedLocalUser() {
-  if (typeof window === "undefined") return;
+  if (typeof window === "undefined") return "";
   try {
     const raw = localStorage.getItem("user");
-    if (!raw) return;
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === "object") {
-      localStorage.setItem(
-        "user",
-        JSON.stringify({ ...parsed, isVerified: true })
-      );
+    const role = String(localStorage.getItem("role") || "").toLowerCase();
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") {
+        localStorage.setItem(
+          "user",
+          JSON.stringify({ ...parsed, isVerified: true })
+        );
+        return String(parsed.role || role || "").toLowerCase();
+      }
     }
-  } catch (_) {}
+    return role;
+  } catch (_) {
+    return "";
+  }
 }
 
 export default function VerifyEmailPage() {
   const router = useRouter();
   const attemptedTokenRef = useRef("");
-  const [status, setStatus] = useState("loading"); // loading | success | error
+  const [status, setStatus] = useState("loading");
   const [message, setMessage] = useState("Verifying your email...");
+  const [nextRoute, setNextRoute] = useState("/dashboard");
 
   useEffect(() => {
     if (!router.isReady) return;
@@ -41,6 +48,8 @@ export default function VerifyEmailPage() {
     if (attemptedTokenRef.current === token) return;
     attemptedTokenRef.current = token;
 
+    let cancelled = false;
+
     const verify = async () => {
       try {
         const res = await fetch(`${API_BASE}/verify-email`, {
@@ -51,9 +60,13 @@ export default function VerifyEmailPage() {
         });
 
         const data = await res.json().catch(() => ({}));
+        if (cancelled) return;
 
         if (res.ok) {
-          syncVerifiedLocalUser();
+          const role = syncVerifiedLocalUser();
+          setNextRoute(
+            role === "recruiter" ? "/recruiter/dashboard" : "/dashboard"
+          );
           setStatus("success");
           setMessage(data.message || "Email verified successfully.");
         } else {
@@ -61,20 +74,36 @@ export default function VerifyEmailPage() {
           setMessage(data.message || "Invalid or expired verification link.");
         }
       } catch {
+        if (cancelled) return;
         setStatus("error");
         setMessage("Could not reach the verification server.");
       }
     };
 
     verify();
+    return () => {
+      cancelled = true;
+    };
   }, [router.isReady, router.query.token]);
 
   return (
     <main style={{ maxWidth: 480, margin: "80px auto", padding: 24 }}>
       <h1>Email Verification</h1>
-      <p>{message}</p>
+      <p
+        role={status === "error" ? "alert" : "status"}
+        style={{
+          color:
+            status === "error"
+              ? "#b91c1c"
+              : status === "success"
+              ? "#15803d"
+              : "#374151",
+        }}
+      >
+        {message}
+      </p>
       {status === "success" && (
-        <button type="button" onClick={() => router.push("/dashboard")}>
+        <button type="button" onClick={() => router.push(nextRoute)}>
           Go to Dashboard
         </button>
       )}

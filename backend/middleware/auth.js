@@ -1,4 +1,5 @@
 import jwt from "jsonwebtoken";
+import mongoose from "mongoose";
 import User from "../models/user.model.js";
 
 /**
@@ -27,10 +28,20 @@ export const requireAuth = async (req, res, next) => {
     }
 
     // Verify token signature and expiration
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    let decoded;
+    try {
+      decoded = jwt.verify(token, process.env.JWT_SECRET);
+    } catch {
+      return res.status(401).json({ message: "Invalid or expired token." });
+    }
+
+    const userId = decoded?.id || decoded?._id || decoded?.userId;
+    if (!userId || !mongoose.isValidObjectId(userId)) {
+      return res.status(401).json({ message: "Invalid authentication token." });
+    }
 
     // Fetch current user state without exposing the password hash
-    const user = await User.findById(decoded.id).select("-password");
+    const user = await User.findById(userId).select("-password");
 
     if (!user || user.active === false) {
       return res
@@ -47,8 +58,11 @@ export const requireAuth = async (req, res, next) => {
 
     req.user = user;
     return next();
-  } catch {
-    return res.status(401).json({ message: "Invalid or expired token." });
+  } catch (err) {
+    console.error("requireAuth error:", err);
+    return res
+      .status(500)
+      .json({ message: "Authentication check failed." });
   }
 };
 
