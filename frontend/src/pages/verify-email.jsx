@@ -5,22 +5,22 @@ const API_BASE = (
   process.env.NEXT_PUBLIC_API_URL || "http://localhost:9090"
 ).replace(/\/+$/, "");
 
-function syncVerifiedLocalUser() {
+function syncVerifiedLocalUser(serverUser) {
   if (typeof window === "undefined") return "";
   try {
     const raw = localStorage.getItem("user");
     const role = String(localStorage.getItem("role") || "").toLowerCase();
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === "object") {
-        localStorage.setItem(
-          "user",
-          JSON.stringify({ ...parsed, isVerified: true })
-        );
-        return String(parsed.role || role || "").toLowerCase();
-      }
+    const parsed = raw ? JSON.parse(raw) : {};
+    const merged = {
+      ...(parsed && typeof parsed === "object" ? parsed : {}),
+      ...(serverUser && typeof serverUser === "object" ? serverUser : {}),
+      isVerified: true,
+    };
+    localStorage.setItem("user", JSON.stringify(merged));
+    if (merged.role) {
+      localStorage.setItem("role", String(merged.role).toLowerCase());
     }
-    return role;
+    return String(merged.role || role || "").toLowerCase();
   } catch (_) {
     return "";
   }
@@ -63,7 +63,7 @@ export default function VerifyEmailPage() {
         if (cancelled) return;
 
         if (res.ok) {
-          const role = syncVerifiedLocalUser();
+          const role = syncVerifiedLocalUser(data.user);
           setNextRoute(
             role === "recruiter" ? "/recruiter/dashboard" : "/dashboard"
           );
@@ -86,6 +86,14 @@ export default function VerifyEmailPage() {
     };
   }, [router.isReady, router.query.token]);
 
+  const handleGoToDashboard = () => {
+    if (typeof window !== "undefined") {
+      window.location.assign(nextRoute);
+      return;
+    }
+    router.push(nextRoute);
+  };
+
   return (
     <main style={{ maxWidth: 480, margin: "80px auto", padding: 24 }}>
       <h1>Email Verification</h1>
@@ -103,7 +111,7 @@ export default function VerifyEmailPage() {
         {message}
       </p>
       {status === "success" && (
-        <button type="button" onClick={() => router.push(nextRoute)}>
+        <button type="button" onClick={handleGoToDashboard}>
           Go to Dashboard
         </button>
       )}

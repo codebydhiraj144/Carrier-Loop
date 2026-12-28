@@ -20,7 +20,6 @@ const NAV_ITEMS = [
   { href: '/jobs', label: 'Jobs', recruiterLabel: 'Jobs Preview' },
 ]
 
-// Normalize relative/Windows avatar paths to backend /uploads URLs; fall back to inline SVG
 function resolveAvatarUrl(value) {
   if (!value) return DEFAULT_AVATAR
   const raw = String(value).trim()
@@ -81,12 +80,10 @@ export default function DashboardLayout({ children }) {
   const dispatch = useDispatch()
   const authState = useSelector((state) => state.auth)
 
-  // Guards prevent duplicate redirects or repeated bootstrap fetches across re-renders
   const redirectedRef = useRef(false)
   const fetchedUsersRef = useRef(false)
   const fetchedAboutRef = useRef(false)
 
-  // Reset fetch guards when session state clears so re-login re-hydrates cleanly
   useEffect(() => {
     const token =
       typeof window !== 'undefined' ? localStorage.getItem('token') : null
@@ -96,7 +93,6 @@ export default function DashboardLayout({ children }) {
     }
   }, [authState.loggedIn, authState.user])
 
-  // Handle 401/unauthorized events emitted by the Axios response interceptor
   useEffect(() => {
     const handleUnauthorized = () => {
       fetchedUsersRef.current = false
@@ -111,7 +107,6 @@ export default function DashboardLayout({ children }) {
     return () => window.removeEventListener('auth:unauthorized', handleUnauthorized)
   }, [router])
 
-  // Gate protected routes on token/auth state and lazily hydrate directory + profile data
   useEffect(() => {
     if (!router.isReady) return
 
@@ -135,7 +130,7 @@ export default function DashboardLayout({ children }) {
       dispatch(getAllUsers())
     }
 
-    if (!authState.user && !authState.profileFetched && !fetchedAboutRef.current) {
+    if (!fetchedAboutRef.current) {
       fetchedAboutRef.current = true
       dispatch(getAboutUser())
     }
@@ -145,12 +140,9 @@ export default function DashboardLayout({ children }) {
     router,
     dispatch,
     authState.loggedIn,
-    authState.user,
-    authState.profileFetched,
     authState.all_profiles_fetched,
   ])
 
-  // Unwrap nested profile/user shapes returned by different auth endpoints
   const resolvedAuth = useMemo(() => {
     const raw = authState.user || authState.profile || {}
     const profileObj =
@@ -166,20 +158,31 @@ export default function DashboardLayout({ children }) {
   }, [authState.user, authState.profile])
 
   const isEmailVerified = useMemo(() => {
-    const { raw, userObj } = resolvedAuth
-    if (typeof authState?.user?.isVerified === 'boolean') {
-      return authState.user.isVerified
-    }
-    if (typeof userObj?.isVerified === 'boolean') {
-      return userObj.isVerified
-    }
-    if (typeof raw?.isVerified === 'boolean') {
-      return raw.isVerified
-    }
-    return true
-  }, [authState?.user?.isVerified, resolvedAuth])
+    const { raw, profileObj, userObj } = resolvedAuth
+    const candidates = [
+      userObj?.isVerified,
+      profileObj?.userId?.isVerified,
+      profileObj?.isVerified,
+      raw?.user?.isVerified,
+      raw?.isVerified,
+      authState?.user?.isVerified,
+    ]
+    const firstBool = candidates.find((v) => typeof v === 'boolean')
+    return typeof firstBool === 'boolean' ? firstBool : true
+  }, [resolvedAuth, authState?.user?.isVerified])
 
-  // Prefer Redux auth state; only fall back to localStorage when an active session exists
+  useEffect(() => {
+    if (typeof window === 'undefined' || !isEmailVerified) return
+    try {
+      const rawUser = localStorage.getItem('user')
+      if (!rawUser) return
+      const parsed = JSON.parse(rawUser)
+      if (parsed && typeof parsed === 'object' && parsed.isVerified !== true) {
+        localStorage.setItem('user', JSON.stringify({ ...parsed, isVerified: true }))
+      }
+    } catch (_) {}
+  }, [isEmailVerified])
+
   const isRecruiter = useMemo(() => {
     const { raw, profileObj, userObj } = resolvedAuth
     const hasSession =
@@ -203,7 +206,6 @@ export default function DashboardLayout({ children }) {
     )
   }, [resolvedAuth, authState?.role, authState?.loggedIn, authState?.user])
 
-  // Assemble sidebar identity fields and role-aware headlines
   const profileInfo = useMemo(() => {
     const { raw, profileObj, userObj } = resolvedAuth
     const rawAvatar =
@@ -215,25 +217,20 @@ export default function DashboardLayout({ children }) {
       raw?.profilePicture ||
       ''
 
-    const companyName = String(
-      userObj?.companyName || profileObj?.companyName || ''
+    const bio = String(
+      profileObj?.bio ??
+        raw?.bio ??
+        userObj?.bio ??
+        ''
     ).trim()
 
     return {
       name: userObj?.name || userObj?.username || 'Member',
       username: userObj?.username || '',
-      headline: isRecruiter
-        ? companyName
-          ? `Recruiter · ${companyName}`
-          : 'Recruiter · Hiring Workspace'
-        : profileObj?.currentPost ||
-          profileObj?.headline ||
-          userObj?.currentPost ||
-          userObj?.headline ||
-          'Computer Science • MERN Stack',
+      headline: bio,
       avatar: resolveAvatarUrl(rawAvatar),
     }
-  }, [resolvedAuth, isRecruiter])
+  }, [resolvedAuth])
 
   const handleResendVerification = () => {
     if (authState.verificationLoading) return
@@ -243,7 +240,6 @@ export default function DashboardLayout({ children }) {
   return (
     <div className={styles.container}>
       <div className={styles.homecontainer}>
-        {/* Left Rail: Profile Card + Nav */}
         <aside className={styles.homecontainer__leftBar}>
           <button
             type="button"
@@ -270,7 +266,9 @@ export default function DashboardLayout({ children }) {
                 }}
               />
               <div className={styles.profileName}>{profileInfo.name}</div>
-              <div className={styles.profileHeadline}>{profileInfo.headline}</div>
+              {profileInfo.headline && (
+                <div className={styles.profileHeadline}>{profileInfo.headline}</div>
+              )}
             </div>
           </button>
 
@@ -294,7 +292,6 @@ export default function DashboardLayout({ children }) {
               )
             })}
 
-            {/* Expose Recruiter Studio only for recruiter accounts */}
             {isRecruiter && (
               <button
                 type="button"
@@ -314,7 +311,6 @@ export default function DashboardLayout({ children }) {
           </nav>
         </aside>
 
-        {/* Central Feed Section */}
         <main className={styles.homecontainer__feedcontainer}>
           {(authState.loggedIn || authState.user) && !isEmailVerified && (
             <div
@@ -375,7 +371,6 @@ export default function DashboardLayout({ children }) {
           {children}
         </main>
 
-        {/* Right Rail: CareerLoop Shortcuts */}
         <aside className={styles.homecontainer__extracontainer}>
           <div className={styles.widgetCard}>
             <div className={styles.widgetTitle}>CareerLoop Pulse</div>
