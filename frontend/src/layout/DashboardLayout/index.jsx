@@ -217,8 +217,14 @@ export default function DashboardLayout({ children }) {
       raw?.profilePicture ||
       ''
 
-    const bio = String(
-      profileObj?.bio ??
+    const headline = String(
+      profileObj?.currentPost ??
+        profileObj?.headline ??
+        userObj?.currentPost ??
+        userObj?.headline ??
+        raw?.currentPost ??
+        raw?.headline ??
+        profileObj?.bio ??
         raw?.bio ??
         userObj?.bio ??
         ''
@@ -227,7 +233,7 @@ export default function DashboardLayout({ children }) {
     return {
       name: userObj?.name || userObj?.username || 'Member',
       username: userObj?.username || '',
-      headline: bio,
+      headline,
       avatar: resolveAvatarUrl(rawAvatar),
     }
   }, [resolvedAuth])
