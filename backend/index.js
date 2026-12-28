@@ -105,6 +105,7 @@ app.use(
     "/google-login",
     "/forgot-password",
     "/reset-password",
+    "/verify-email",
   ],
   authLimiter
 );
