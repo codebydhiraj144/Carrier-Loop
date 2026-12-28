@@ -23,6 +23,14 @@ const unverifiedResponse = (res, actionText) =>
     message: `Please verify your email address before ${actionText}.`,
   });
 
+const notifySafely = async (label, payload) => {
+  try {
+    await createNotification(payload);
+  } catch (error) {
+    console.error(`${label} notification failed:`, error);
+  }
+};
+
 export const activecheck = async (req, res) => {
   return res.status(200).json({ message: "RUNNING" });
 };
@@ -42,7 +50,7 @@ export const createPost = async (req, res) => {
       return res.status(404).json({ message: "User not found" });
     }
 
-    // Soft gate (Option 1): allow browsing & login, require verified email to publish posts.
+    // Soft gate: allow browsing & login, require verified email to publish posts.
     if (!user.isVerified) {
       return unverifiedResponse(res, "publishing posts");
     }
@@ -55,7 +63,9 @@ export const createPost = async (req, res) => {
       ? [req.file]
       : [];
 
-    const mediaList = uploadedFiles.map((f) => f.filename).filter(Boolean);
+    const mediaList = uploadedFiles
+      .map((f) => f.path || f.secure_url || f.filename)
+      .filter(Boolean);
     const media = mediaList[0] || "";
     const firstFile = uploadedFiles[0];
     const filetype = firstFile?.mimetype
@@ -128,9 +138,17 @@ export const createPost = async (req, res) => {
 export const getAllPosts = async (req, res) => {
   try {
     const posts = await Post.find()
-      .populate("userId", "name username email profilepicture")
-      .populate("comments")
+      .populate("userId", "name username profilepicture")
       .sort({ createdAt: -1 });
+
+    const postIds = posts.map((p) => p._id);
+    const commentCounts = await Comment.aggregate([
+      { $match: { postId: { $in: postIds } } },
+      { $group: { _id: "$postId", count: { $sum: 1 } } },
+    ]);
+    const commentCountMap = new Map(
+      commentCounts.map((c) => [String(c._id), c.count])
+    );
 
     const userIds = posts.map((p) => p.userId?._id).filter(Boolean);
     const profiles = await Profile.find({ userId: { $in: userIds } });
@@ -138,15 +156,17 @@ export const getAllPosts = async (req, res) => {
       profiles.map((prof) => [String(prof.userId), prof])
     );
 
-    // Attach profiles and normalize media before returning posts to the client.
+    // Attach profiles, normalize media, and include accurate comment counts.
     const enrichedPosts = posts.map((post) => {
       const obj = post.toObject();
       const prof = obj.userId?._id
         ? profileMap.get(String(obj.userId._id))
         : null;
+      const count = commentCountMap.get(String(post._id)) ?? 0;
       return {
         ...obj,
         mediaList: normalizeMediaList(obj),
+        commentsCount: count,
         userProfile: prof || null,
       };
     });
@@ -226,6 +246,7 @@ export const deletePost = async (req, res) => {
         .json({ message: "Unauthorized to delete this post" });
     }
 
+    await Comment.deleteMany({ postId: post_id });
     await Post.deleteOne({ _id: post_id });
     return res.status(200).json({ message: "Post deleted successfully" });
   } catch (error) {
@@ -291,7 +312,7 @@ export const commentPost = async (req, res) => {
     const preview = trimmedComment.slice(0, 50);
 
     if (isReply && parentOwnerId && parentOwnerId !== commenterId) {
-      await createNotification({
+      await notifySafely("POST_REPLY", {
         recipientId: parentComment.userId,
         senderId: user._id,
         type: "POST_COMMENT",
@@ -302,7 +323,7 @@ export const commentPost = async (req, res) => {
     }
 
     if (postOwnerId !== commenterId && postOwnerId !== parentOwnerId) {
-      await createNotification({
+      await notifySafely("POST_COMMENT", {
         recipientId: post.userId,
         senderId: user._id,
         type: "POST_COMMENT",
@@ -335,7 +356,7 @@ export const getCommentsByPost = async (req, res) => {
     }
 
     const comments = await Comment.find({ postId: post_id })
-      .populate("userId", "name username email profilepicture")
+      .populate("userId", "name username profilepicture")
       .sort({ createdAt: -1 });
 
     const userIds = comments.map((c) => c.userId?._id).filter(Boolean);
@@ -424,14 +445,14 @@ export const incrementLikes = async (req, res) => {
       updatedPost = await Post.findByIdAndUpdate(
         post_id,
         { $pull: { likes: user._id } },
-        { returnDocument: "after" }
+        { new: true }
       );
       isLiked = false;
     } else {
       updatedPost = await Post.findByIdAndUpdate(
         post_id,
         { $addToSet: { likes: user._id } },
-        { returnDocument: "after" }
+        { new: true }
       );
       isLiked = true;
     }
@@ -441,7 +462,7 @@ export const incrementLikes = async (req, res) => {
     }
 
     if (isLiked && String(updatedPost.userId) !== String(user._id)) {
-      await createNotification({
+      await notifySafely("POST_LIKE", {
         recipientId: updatedPost.userId,
         senderId: user._id,
         type: "POST_LIKE",
@@ -504,7 +525,7 @@ export const sharePost = async (req, res) => {
     await sharedPost.save();
 
     if (String(originalPost.userId) !== String(user._id)) {
-      await createNotification({
+      await notifySafely("POST_SHARE", {
         recipientId: originalPost.userId,
         senderId: user._id,
         type: "POST_SHARE",

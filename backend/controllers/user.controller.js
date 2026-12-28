@@ -3,6 +3,7 @@ import Profile from "../models/profile.model.js";
 import User from "../models/user.model.js";
 import ConnectionRequest from "../models/connections.model.js";
 import Application from "../models/application.model.js";
+import cloudinary from "../config/cloudinary.js";
 import { createNotification } from "../utils/createNotification.js";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
@@ -34,6 +35,36 @@ const ALLOWED_USER_UPDATE_FIELDS = [
 ];
 
 const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const getUploadedMediaUrl = (file) =>
+  file?.path || file?.secure_url || file?.url || file?.filename || "";
+
+const extractCloudinaryPublicId = (value = "") => {
+  if (!value || !value.includes("res.cloudinary.com")) return null;
+  try {
+    const parsed = new URL(value);
+    const uploadMarker = "/image/upload/";
+    const idx = parsed.pathname.indexOf(uploadMarker);
+    if (idx === -1) return null;
+    let rest = parsed.pathname.slice(idx + uploadMarker.length);
+    rest = rest.replace(/^v\d+\//, "");
+    return rest.replace(/\.[^/.]+$/, "");
+  } catch {
+    return null;
+  }
+};
+
+const deleteCloudinaryAsset = async (urlOrPublicId) => {
+  const publicId = urlOrPublicId?.startsWith("http")
+    ? extractCloudinaryPublicId(urlOrPublicId)
+    : urlOrPublicId;
+  if (!publicId) return;
+  try {
+    await cloudinary.uploader.destroy(publicId, { resource_type: "image" });
+  } catch (err) {
+    console.error("Cloudinary cleanup failed:", err.message);
+  }
+};
 
 const parseExpiresInToMs = (value, fallbackMs = 7 * 24 * 60 * 60 * 1000) => {
   if (typeof value === "number" && Number.isFinite(value)) return value * 1000;
@@ -236,8 +267,9 @@ const convertUserDataToPDF = (userData) =>
 
     doc.pipe(stream);
 
-    if (userData.userId?.profilepicture) {
-      const safeAvatar = path.basename(String(userData.userId.profilepicture));
+    const avatarValue = String(userData.userId?.profilepicture || "").trim();
+    if (avatarValue && !/^https?:\/\//i.test(avatarValue)) {
+      const safeAvatar = path.basename(avatarValue);
       const imagePath = path.resolve(UPLOADS_DIR, safeAvatar);
       if (
         imagePath.startsWith(UPLOADS_DIR + path.sep) &&
@@ -667,11 +699,25 @@ export const update_profile_picture = async (req, res) => {
     if (!req.file) {
       return res.status(400).json({ message: "No image file provided" });
     }
+
+    const mediaUrl = getUploadedMediaUrl(req.file);
+    if (!mediaUrl) {
+      return res.status(500).json({ message: "Upload succeeded without URL" });
+    }
+
+    const existingUser = await User.findById(req.user._id).select("profilepicture");
+    const previousAvatar = existingUser?.profilepicture;
+
     const user = await User.findByIdAndUpdate(
       req.user._id,
-      { profilepicture: req.file.filename },
+      { profilepicture: mediaUrl },
       { new: true, runValidators: true }
     );
+
+    if (previousAvatar && previousAvatar !== mediaUrl) {
+      await deleteCloudinaryAsset(previousAvatar);
+    }
+
     return res.json({
       message: "Profile picture updated",
       profilepicture: user.profilepicture,
@@ -688,11 +734,25 @@ export const update_cover_picture = async (req, res) => {
     if (!req.file) {
       return res.status(400).json({ message: "No cover file provided" });
     }
+
+    const mediaUrl = getUploadedMediaUrl(req.file);
+    if (!mediaUrl) {
+      return res.status(500).json({ message: "Upload succeeded without URL" });
+    }
+
+    const existingUser = await User.findById(req.user._id).select("coverPicture");
+    const previousCover = existingUser?.coverPicture;
+
     const user = await User.findByIdAndUpdate(
       req.user._id,
-      { coverPicture: req.file.filename },
+      { coverPicture: mediaUrl },
       { new: true, runValidators: true }
     );
+
+    if (previousCover && previousCover !== mediaUrl) {
+      await deleteCloudinaryAsset(previousCover);
+    }
+
     return res.json({
       message: "Cover picture updated",
       coverPicture: user.coverPicture,

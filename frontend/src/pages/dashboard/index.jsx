@@ -16,7 +16,7 @@ import {
   getAllUsers,
   sendVerificationEmail,
 } from '@/config/redux/action/authAction'
-import { BASE_URL } from '@/config'
+import { buildAssetUrl } from '@/config'
 import UserLayout from '@/layout/UserLayout'
 import DashboardLayout from '@/layout/DashboardLayout'
 import styles from './index.module.css'
@@ -26,23 +26,26 @@ const MAX_PHOTOS = 8
 const DEFAULT_AVATAR =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='32' fill='%23e2e8f0'/%3E%3Ccircle cx='32' cy='24' r='11' fill='%2394a3b8'/%3E%3Cpath d='M12 55c3.5-10 11.5-15 20-15s16.5 5 20 15' fill='%2394a3b8'/%3E%3C/svg%3E"
 
-// Normalize relative/Windows upload paths to API URLs while preserving remote/data URIs
+function getMediaKey(item, fallback = '') {
+  if (!item) return fallback
+  if (typeof item === 'string') return item.trim()
+  return String(
+    item?.secure_url || item?.url || item?.path || item?.filename || fallback
+  ).trim()
+}
+
+// Normalize relative/Windows upload paths via buildAssetUrl while preserving remote/data URIs
 function resolveMediaUrl(value, fallback = DEFAULT_AVATAR) {
   if (!value) return fallback
   const raw =
     typeof value === 'string'
       ? value.trim()
-      : String(value?.url || value?.path || value?.filename || '').trim()
+      : String(
+          value?.secure_url || value?.url || value?.path || value?.filename || ''
+        ).trim()
   if (!raw) return fallback
   if (/^https?:\/\//i.test(raw) || raw.startsWith('data:image/')) return raw
-
-  const base = String(BASE_URL || 'http://localhost:9090').replace(/\/+$/, '')
-  const clean = raw.replace(/\\/g, '/').replace(/^\/+/, '')
-
-  if (clean.startsWith('uploads/')) {
-    return `${base}/${encodeURI(clean)}`
-  }
-  return `${base}/uploads/${encodeURI(clean)}`
+  return buildAssetUrl(raw, fallback)
 }
 
 function resolveAvatarUrl(userObj) {
@@ -60,7 +63,7 @@ function resolveAvatarUrl(userObj) {
   return resolveMediaUrl(trimmed, DEFAULT_AVATAR)
 }
 
-// Merge legacy/array media fields and deduplicate by path/filename
+// Merge legacy/array media fields and deduplicate by URL/path/filename
 function extractPostMedia(post) {
   const candidates = [
     post?.mediaList,
@@ -85,10 +88,7 @@ function extractPostMedia(post) {
   const seen = new Set()
   const unique = []
   for (const item of collected) {
-    const key =
-      typeof item === 'string'
-        ? item.trim()
-        : String(item?.filename || item?.url || item?.path || JSON.stringify(item))
+    const key = getMediaKey(item, '') || JSON.stringify(item)
     if (!key || seen.has(key)) continue
     seen.add(key)
     unique.push(item)
@@ -691,10 +691,7 @@ export default function Dashboard() {
     const rawMedia = extractPostMedia(post)
     const validMedia = rawMedia
       .map((item, i) => {
-        const rawKey =
-          typeof item === 'string'
-            ? item.trim()
-            : String(item?.filename || item?.url || item?.path || i)
+        const rawKey = getMediaKey(item, String(i))
         const key = `${post._id}-${rawKey}`
         const url = resolveMediaUrl(item, '')
         return { key, url }

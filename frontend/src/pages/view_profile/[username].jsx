@@ -18,17 +18,33 @@ const DEFAULT_AVATAR =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='32' fill='%23e2e8f0'/%3E%3Ccircle cx='32' cy='24' r='11' fill='%2394a3b8'/%3E%3Cpath d='M12 55c3.5-10 11.5-15 20-15s16.5 5 20 15' fill='%2394a3b8'/%3E%3C/svg%3E";
 
 const DEFAULT_BANNER =
-  'https://images.unsplash.com/photo-1579546929518-9e396f3cc809?auto=format&fit=crop&w=1000&q=80';
+  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1200 240'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0%25' y1='0%25' x2='100%25' y2='100%25'%3E%3Cstop offset='0%25' stop-color='%230f172a'/%3E%3Cstop offset='100%25' stop-color='%232563eb'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='1200' height='240' fill='url(%23g)'/%3E%3C/svg%3E";
+
+const normalizeAssetCandidate = (assetPath) => {
+  if (!assetPath) return '';
+  if (typeof assetPath === 'string') return assetPath.trim();
+  if (typeof assetPath === 'object') {
+    const candidate =
+      assetPath.secure_url ||
+      assetPath.url ||
+      assetPath.path ||
+      assetPath.filename ||
+      assetPath.fileName ||
+      '';
+    return typeof candidate === 'string' ? candidate.trim() : '';
+  }
+  return '';
+};
 
 const buildAssetUrl = (assetPath, fallback = '') => {
-  if (!assetPath || String(assetPath).includes('default.jpg')) return fallback;
-  const str = String(assetPath).trim();
-  if (!str) return fallback;
+  const str = normalizeAssetCandidate(assetPath);
+  if (!str || str.includes('default.jpg')) return fallback;
   if (/^(https?:\/\/|data:|blob:)/i.test(str)) return str;
   const cleaned = str
     .replace(/\\/g, '/')
     .replace(/^\/?uploads\//i, '')
     .replace(/^\/+/, '');
+  if (!cleaned) return fallback;
   return `${BASE_URL.replace(/\/+$/, '')}/uploads/${encodeURI(cleaned)}`;
 };
 
@@ -73,12 +89,7 @@ function extractPostMedia(post) {
   const seen = new Set();
   const unique = [];
   for (const item of collected) {
-    const key =
-      typeof item === 'string'
-        ? item.trim()
-        : String(
-            item?.filename || item?.url || item?.path || JSON.stringify(item)
-          );
+    const key = normalizeAssetCandidate(item);
     if (!key || seen.has(key)) continue;
     seen.add(key);
     unique.push(item);
@@ -125,6 +136,7 @@ export default function ViewProfile() {
   const [connectStatus, setConnectStatus] = useState('Connect');
   const [isSending, setIsSending] = useState(false);
   const [commentText, setCommentText] = useState('');
+  const [commentError, setCommentError] = useState('');
   const [isSubmittingComment, setIsSubmittingComment] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
   const [expandedProjects, setExpandedProjects] = useState({});
@@ -328,7 +340,10 @@ export default function ViewProfile() {
   useEffect(() => {
     if (!postsState.postId) return;
     const onKeyDown = (e) => {
-      if (e.key === 'Escape') dispatch(resetpostId());
+      if (e.key === 'Escape') {
+        setCommentError('');
+        dispatch(resetpostId());
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -429,7 +444,6 @@ export default function ViewProfile() {
 
   const handleDeletePost = async (postId) => {
     await dispatch(deletePost({ post_id: postId }));
-    dispatch(getAllposts());
   };
 
   const handleConfirmDeletePost = async () => {
@@ -449,7 +463,6 @@ export default function ViewProfile() {
     setLikingPostIds((prev) => ({ ...prev, [idStr]: true }));
     try {
       await dispatch(incrementLikes({ post_id: idStr }));
-      await dispatch(getAllposts());
     } finally {
       setLikingPostIds((prev) => {
         const next = { ...prev };
@@ -462,6 +475,7 @@ export default function ViewProfile() {
   const handleAddComment = async () => {
     if (!commentText.trim() || !postsState.postId || isSubmittingComment) return;
     setIsSubmittingComment(true);
+    setCommentError('');
     try {
       await dispatch(
         postComment({
@@ -474,6 +488,9 @@ export default function ViewProfile() {
         dispatch(getAllComments({ post_id: postsState.postId })),
         dispatch(getAllposts()),
       ]);
+    } catch (err) {
+      console.error('Failed to post comment:', err);
+      setCommentError('Could not post comment. Please try again.');
     } finally {
       setIsSubmittingComment(false);
     }
@@ -1254,8 +1271,12 @@ export default function ViewProfile() {
                 <div className={styles.postsContainer}>
                   {userPosts.length > 0 ? (
                     userPosts.map((post) => {
+                      const postAuthor =
+                        typeof post?.userId === 'object' && post?.userId !== null
+                          ? post.userId
+                          : post?.user || {};
                       const postAuthorId = String(
-                        post?.userId?._id || post?.userId || ''
+                        postAuthor?._id || post?.userId || ''
                       ).trim();
                       const isOwner = Boolean(currentLoggedInId && postAuthorId)
                         ? postAuthorId === String(currentLoggedInId).trim()
@@ -1280,13 +1301,20 @@ export default function ViewProfile() {
                       const postTimeTitle = post.createdAt
                         ? new Date(post.createdAt).toLocaleString('en-IN')
                         : '';
+                      const displayAuthorName = postAuthor?.name || user?.name || 'Member';
+                      const displayAuthorHandle =
+                        postAuthor?.username || user?.username || '';
+                      const postAuthorAvatar = buildAssetUrl(
+                        postAuthor?.profilepicture || postAuthor?.profilePicture,
+                        avatarSrc
+                      );
 
                       return (
                         <div key={post._id} className={styles.singleCard}>
                           <div className={styles.singleCard__profileContainer}>
                             <img
                               className={styles.userProfile}
-                              src={avatarSrc}
+                              src={postAuthorAvatar}
                               alt="profile"
                               onError={(e) => {
                                 e.currentTarget.onerror = null;
@@ -1312,7 +1340,7 @@ export default function ViewProfile() {
                                   }}
                                 >
                                   <p style={{ fontWeight: 'bold', margin: 0 }}>
-                                    {user?.name}
+                                    {displayAuthorName}
                                   </p>
                                   {postTimeLabel && (
                                     <span
@@ -1437,15 +1465,17 @@ export default function ViewProfile() {
                                 </div>
                               </div>
 
-                              <p
-                                style={{
-                                  color: '#6b7280',
-                                  margin: 0,
-                                  fontSize: '0.85rem',
-                                }}
-                              >
-                                @{user?.username}
-                              </p>
+                              {displayAuthorHandle && (
+                                <p
+                                  style={{
+                                    color: '#6b7280',
+                                    margin: 0,
+                                    fontSize: '0.85rem',
+                                  }}
+                                >
+                                  @{displayAuthorHandle}
+                                </p>
+                              )}
                               <p style={{ paddingTop: '0.8rem', margin: 0 }}>
                                 {post.body}
                               </p>
@@ -1457,6 +1487,7 @@ export default function ViewProfile() {
                           <div className={styles.optionsContainer}>
                             <button
                               type="button"
+                              disabled={Boolean(likingPostIds[String(post._id)])}
                               onClick={() => handleToggleLike(post._id)}
                               className={styles.singleoption__optioncontainer}
                               style={{
@@ -1489,6 +1520,7 @@ export default function ViewProfile() {
                             <button
                               type="button"
                               onClick={() => {
+                                setCommentError('');
                                 dispatch(getAllComments({ post_id: post._id }));
                               }}
                               className={styles.singleoption__optioncontainer}
@@ -1765,7 +1797,10 @@ export default function ViewProfile() {
           {/* Comments drawer/modal */}
           {Boolean(postsState.postId) && (
             <div
-              onClick={() => dispatch(resetpostId())}
+              onClick={() => {
+                setCommentError('');
+                dispatch(resetpostId());
+              }}
               className={styles.commentsContainer}
             >
               <div
@@ -1777,7 +1812,10 @@ export default function ViewProfile() {
                   <button
                     type="button"
                     aria-label="Close comments"
-                    onClick={() => dispatch(resetpostId())}
+                    onClick={() => {
+                      setCommentError('');
+                      dispatch(resetpostId());
+                    }}
                     className={styles.closeCommentBtn}
                   >
                     ✕
@@ -1789,7 +1827,10 @@ export default function ViewProfile() {
                     type="text"
                     placeholder="Add a comment..."
                     value={commentText}
-                    onChange={(e) => setCommentText(e.target.value)}
+                    onChange={(e) => {
+                      setCommentText(e.target.value);
+                      if (commentError) setCommentError('');
+                    }}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') {
                         e.preventDefault();
@@ -1807,6 +1848,19 @@ export default function ViewProfile() {
                     {isSubmittingComment ? 'Posting...' : 'Post'}
                   </button>
                 </div>
+
+                {commentError && (
+                  <p
+                    role="alert"
+                    style={{
+                      color: '#dc2626',
+                      fontSize: '0.82rem',
+                      margin: '0.35rem 0 0',
+                    }}
+                  >
+                    {commentError}
+                  </p>
+                )}
 
                 <div className={styles.commentsList}>
                   {commentsList.length > 0 ? (

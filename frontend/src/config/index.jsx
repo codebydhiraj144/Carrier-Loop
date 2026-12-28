@@ -16,6 +16,14 @@ export const BASE_URL = /^https?:\/\//i.test(cleanedUrl)
   ? cleanedUrl
   : `${isLocalHost ? "http" : "https"}://${cleanedUrl}`;
 
+export const buildAssetUrl = (value, fallback = "/images/default.jpg") => {
+  const raw = String(value || "").trim();
+  if (!raw || raw === "default.jpg") return fallback;
+  if (/^https?:\/\//i.test(raw)) return raw;
+  if (raw.startsWith("/")) return `${BASE_URL}${raw}`;
+  return `${BASE_URL}/uploads/${raw}`;
+};
+
 // Send httpOnly cookies alongside Bearer tokens so cross-site/cookie auth both work
 export const clientServer = axios.create({
   baseURL: BASE_URL,

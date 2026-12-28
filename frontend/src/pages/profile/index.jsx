@@ -11,7 +11,7 @@ import {
 } from '@/config/redux/action/postAction';
 import { resetpostId } from '@/config/redux/reducer/postReducer';
 import { getAboutUser } from '@/config/redux/action/authAction';
-import { clientServer, BASE_URL } from '@/config';
+import { clientServer, buildAssetUrl } from '@/config';
 import UserLayout from '@/layout/UserLayout';
 import DashboardLayout from '@/layout/DashboardLayout';
 import styles from './index.module.css';
@@ -30,16 +30,12 @@ function resolveUploadUrl(raw, fallback) {
   const str =
     typeof raw === 'string'
       ? raw.trim()
-      : String(raw?.url || raw?.path || raw?.filename || '').trim();
+      : String(raw?.secure_url || raw?.url || raw?.path || raw?.filename || '').trim();
   if (!str) return fallback;
-  if (/^https?:\/\//i.test(str)) {
+  if (/^https?:\/\//i.test(str) || str.startsWith('data:image/')) {
     return str;
   }
-  const base = String(BASE_URL || 'http://localhost:9090').replace(/\/+$/, '');
-  const clean = str.replace(/\\/g, '/').replace(/^\/+/, '');
-  return clean.startsWith('uploads/')
-    ? `${base}/${encodeURI(clean)}`
-    : `${base}/uploads/${encodeURI(clean)}`;
+  return buildAssetUrl(str, fallback);
 }
 
 // Allows only http(s) URLs for external project links
@@ -86,7 +82,9 @@ function extractPostMedia(post) {
     const key =
       typeof item === 'string'
         ? item.trim()
-        : String(item?.filename || item?.url || item?.path || JSON.stringify(item));
+        : String(
+            item?.secure_url || item?.filename || item?.url || item?.path || JSON.stringify(item)
+          );
     if (!key || seen.has(key)) continue;
     seen.add(key);
     unique.push(item);
@@ -491,6 +489,7 @@ export default function ProfilePage() {
     try {
       await clientServer.post('/update_profile_picture', data);
       await refreshProfile();
+      setLocalAvatarPreview(null);
     } catch (err) {
       setLocalAvatarPreview(null);
       if (!handleAuthError(err)) {

@@ -19,7 +19,8 @@ const resolveResumeHref = (resumeUrl, username) => {
     const raw = String(resumeUrl).trim();
     if (/^https?:\/\//i.test(raw)) return raw;
     const clean = raw.replace(/\\/g, "/").replace(/^\/+/, "");
-    return `${API_BASE}/${encodeURI(clean)}`;
+    const normalized = clean.startsWith("uploads/") ? clean : `uploads/${clean}`;
+    return `${API_BASE}/${encodeURI(normalized)}`;
   }
   return username ? `/resume-preview/${encodeURIComponent(username)}` : "";
 };

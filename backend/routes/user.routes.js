@@ -1,9 +1,8 @@
 import multer from "multer";
 import path from "path";
-import fs from "fs";
-import crypto from "crypto";
-import { fileURLToPath } from "url";
+import { CloudinaryStorage } from "multer-storage-cloudinary";
 import { Router } from "express";
+import cloudinary from "../config/cloudinary.js";
 import { requireAuth } from "../middleware/auth.js";
 import {
   register,
@@ -32,25 +31,15 @@ import {
 
 const router = Router();
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const uploadsDir = path.resolve(__dirname, "../uploads");
-
-if (!fs.existsSync(uploadsDir)) {
-  fs.mkdirSync(uploadsDir, { recursive: true });
-}
-
 const ALLOWED_IMAGE_EXT = new Set([".jpg", ".jpeg", ".png", ".webp"]);
 const ALLOWED_IMAGE_MIME = new Set(["image/jpeg", "image/png", "image/webp"]);
 
-// Configure local disk storage for profile and cover uploads
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => cb(null, uploadsDir),
-  filename: (req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase();
-    const safeExt = ALLOWED_IMAGE_EXT.has(ext) ? ext : ".jpg";
-    const uniqueSuffix = `${Date.now()}-${crypto.randomBytes(6).toString("hex")}`;
-    cb(null, `${uniqueSuffix}${safeExt}`);
+// Configure Cloudinary storage for profile and cover uploads
+const storage = new CloudinaryStorage({
+  cloudinary,
+  params: {
+    folder: "careerloop/users",
+    allowed_formats: ["jpg", "jpeg", "png", "webp"],
   },
 });
 
