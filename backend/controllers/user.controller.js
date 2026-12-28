@@ -34,6 +34,19 @@ const ALLOWED_USER_UPDATE_FIELDS = [
   "coverPicture",
 ];
 
+const ALLOWED_PROFILE_DATA_FIELDS = [
+  "bio",
+  "currentPost",
+  "phone",
+  "location",
+  "github",
+  "pastWork",
+  "education",
+  "skills",
+  "projects",
+  "certifications",
+];
+
 const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 const getUploadedMediaUrl = (file) =>
@@ -386,7 +399,8 @@ export const register = async (req, res) => {
       }
       return res.status(409).json({ message: "Email or username already exists" });
     }
-    return res.status(500).json({ message: error.message });
+    console.error("register error:", error);
+    return res.status(500).json({ message: "Registration failed" });
   }
 };
 
@@ -451,7 +465,8 @@ export const verifyEmail = async (req, res) => {
       },
     });
   } catch (error) {
-    return res.status(500).json({ message: error.message });
+    console.error("verifyEmail error:", error);
+    return res.status(500).json({ message: "Email verification failed" });
   }
 };
 
@@ -483,7 +498,8 @@ export const forgotPassword = async (req, res) => {
       message: "If an account exists for that email, a reset link has been sent.",
     });
   } catch (error) {
-    return res.status(500).json({ message: error.message });
+    console.error("forgotPassword error:", error);
+    return res.status(500).json({ message: "Failed to process password reset" });
   }
 };
 
@@ -525,7 +541,8 @@ export const resetPassword = async (req, res) => {
 
     return res.json({ message: "Password reset successful. Please log in." });
   } catch (error) {
-    return res.status(500).json({ message: error.message });
+    console.error("resetPassword error:", error);
+    return res.status(500).json({ message: "Failed to reset password" });
   }
 };
 
@@ -596,7 +613,8 @@ export const login = async (req, res) => {
       },
     });
   } catch (error) {
-    return res.status(500).json({ message: error.message });
+    console.error("login error:", error);
+    return res.status(500).json({ message: "Login failed" });
   }
 };
 
@@ -679,6 +697,7 @@ export const googleAuth = async (req, res) => {
       },
     });
   } catch (error) {
+    console.error("googleAuth error:", error);
     return res.status(401).json({ message: "Invalid Google token" });
   }
 };
@@ -690,7 +709,8 @@ export const logout = async (req, res) => {
     res.clearCookie("token", clearOptions);
     return res.json({ message: "Logged out" });
   } catch (error) {
-    return res.status(500).json({ message: error.message });
+    console.error("logout error:", error);
+    return res.status(500).json({ message: "Logout failed" });
   }
 };
 
@@ -723,7 +743,8 @@ export const update_profile_picture = async (req, res) => {
       profilepicture: user.profilepicture,
     });
   } catch (error) {
-    return res.status(500).json({ message: error.message });
+    console.error("update_profile_picture error:", error);
+    return res.status(500).json({ message: "Failed to update profile picture" });
   }
 };
 
@@ -758,7 +779,8 @@ export const update_cover_picture = async (req, res) => {
       coverPicture: user.coverPicture,
     });
   } catch (error) {
-    return res.status(500).json({ message: error.message });
+    console.error("update_cover_picture error:", error);
+    return res.status(500).json({ message: "Failed to update cover picture" });
   }
 };
 
@@ -792,7 +814,9 @@ export const updateUserProfile = async (req, res) => {
       }
     }
 
+    let emailChanged = false;
     if (safeUpdates.email && safeUpdates.email !== req.user.email) {
+      emailChanged = true;
       safeUpdates.isVerified = false;
       safeUpdates.emailVerificationToken = undefined;
       safeUpdates.emailVerificationExpires = undefined;
@@ -803,12 +827,31 @@ export const updateUserProfile = async (req, res) => {
       runValidators: true,
     }).select("-password");
 
-    return res.json({ message: "User updated successfully", user: updated });
+    let verificationSent = false;
+    if (emailChanged && updated) {
+      try {
+        await issueEmailVerification(updated);
+        verificationSent = true;
+      } catch (mailError) {
+        console.error("Verification email resend failed:", mailError.message);
+      }
+    }
+
+    return res.json({
+      message: emailChanged
+        ? verificationSent
+          ? "User updated. Check your new email for a verification link."
+          : "User updated. Please resend your email verification link."
+        : "User updated successfully",
+      verificationSent,
+      user: updated,
+    });
   } catch (error) {
     if (error.code === 11000) {
       return res.status(409).json({ message: "Username or email already in use" });
     }
-    return res.status(500).json({ message: error.message });
+    console.error("updateUserProfile error:", error);
+    return res.status(500).json({ message: "Failed to update user profile" });
   }
 };
 
@@ -829,16 +872,23 @@ export const getUserAndProfile = async (req, res) => {
 
     return res.json({ profile: userProfile });
   } catch (error) {
-    return res.status(500).json({ message: error.message });
+    console.error("getUserAndProfile error:", error);
+    return res.status(500).json({ message: "Failed to load profile" });
   }
 };
 
 export const updateProfileData = async (req, res) => {
   try {
-    const { userId, _id, ...newProfileData } = req.body;
+    const sanitizedData = {};
+    for (const key of ALLOWED_PROFILE_DATA_FIELDS) {
+      if (req.body[key] !== undefined) {
+        sanitizedData[key] = req.body[key];
+      }
+    }
+
     const profileToUpdate = await Profile.findOneAndUpdate(
       { userId: req.user._id },
-      newProfileData,
+      sanitizedData,
       { new: true, upsert: true, runValidators: true }
     );
     return res.json({
@@ -846,7 +896,8 @@ export const updateProfileData = async (req, res) => {
       profile: profileToUpdate,
     });
   } catch (error) {
-    return res.status(500).json({ message: error.message });
+    console.error("updateProfileData error:", error);
+    return res.status(500).json({ message: "Failed to update profile data" });
   }
 };
 
@@ -858,7 +909,8 @@ export const getAllUserProfile = async (req, res) => {
     );
     return res.json({ profiles });
   } catch (error) {
-    return res.status(500).json({ message: error.message });
+    console.error("getAllUserProfile error:", error);
+    return res.status(500).json({ message: "Failed to load profiles" });
   }
 };
 
@@ -911,7 +963,8 @@ export const downloadProfile = async (req, res) => {
       url: `/uploads/${fileName}`,
     });
   } catch (error) {
-    return res.status(500).json({ message: error.message });
+    console.error("downloadProfile error:", error);
+    return res.status(500).json({ message: "Failed to generate resume" });
   }
 };
 
@@ -959,7 +1012,11 @@ export const sendConnectionRequest = async (req, res) => {
 
     return res.json({ message: "Request sent" });
   } catch (error) {
-    return res.status(500).json({ message: error.message });
+    if (error?.code === 11000) {
+      return res.status(400).json({ message: "Request already sent" });
+    }
+    console.error("sendConnectionRequest error:", error);
+    return res.status(500).json({ message: "Failed to send connection request" });
   }
 };
 
@@ -969,11 +1026,12 @@ export const getMyConnectionRequests = async (req, res) => {
       userId: req.user._id,
     }).populate(
       "connectionId",
-      "name email username profilepicture coverPicture role companyName"
+      "name email username profilepicture coverPicture role companyName isVerified"
     );
     return res.json({ connections });
   } catch (error) {
-    return res.status(500).json({ message: error.message });
+    console.error("getMyConnectionRequests error:", error);
+    return res.status(500).json({ message: "Failed to load connection requests" });
   }
 };
 
@@ -983,11 +1041,12 @@ export const whatAreMyConnections = async (req, res) => {
       connectionId: req.user._id,
     }).populate(
       "userId",
-      "name email username profilepicture coverPicture role companyName"
+      "name email username profilepicture coverPicture role companyName isVerified"
     );
     return res.json({ connections });
   } catch (error) {
-    return res.status(500).json({ message: error.message });
+    console.error("whatAreMyConnections error:", error);
+    return res.status(500).json({ message: "Failed to load incoming connections" });
   }
 };
 
@@ -996,6 +1055,12 @@ export const acceptConnectionRequest = async (req, res) => {
     const { requestId, action_type } = req.body;
     if (!requestId || !mongoose.Types.ObjectId.isValid(requestId)) {
       return res.status(400).json({ message: "Valid request ID is required" });
+    }
+
+    if (action_type !== "accept" && action_type !== "reject") {
+      return res
+        .status(400)
+        .json({ message: "action_type must be 'accept' or 'reject'" });
     }
 
     const connection = await ConnectionRequest.findById(requestId);
@@ -1037,7 +1102,8 @@ export const acceptConnectionRequest = async (req, res) => {
 
     return res.json({ message: "Connection updated successfully" });
   } catch (error) {
-    return res.status(500).json({ message: error.message });
+    console.error("acceptConnectionRequest error:", error);
+    return res.status(500).json({ message: "Failed to update connection" });
   }
 };
 
@@ -1051,13 +1117,14 @@ export const getSuggestedConnections = async (req, res) => {
     })
       .populate(
         "userId",
-        "name username email profilepicture coverPicture role companyName"
+        "name username email profilepicture coverPicture role companyName isVerified"
       )
       .limit(5);
 
     return res.status(200).json({ suggestions });
   } catch (error) {
-    return res.status(500).json({ message: error.message });
+    console.error("getSuggestedConnections error:", error);
+    return res.status(500).json({ message: "Failed to load suggestions" });
   }
 };
 
@@ -1098,6 +1165,7 @@ export const getUserProfileAndUserBasedUsername = async (req, res) => {
 
     return res.status(200).json({ profile });
   } catch (error) {
-    return res.status(500).json({ message: error.message });
+    console.error("getUserProfileAndUserBasedUsername error:", error);
+    return res.status(500).json({ message: "Failed to load user profile" });
   }
 };
