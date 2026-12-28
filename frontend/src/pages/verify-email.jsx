@@ -1,5 +1,5 @@
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/router";
 
 const API_BASE = (
@@ -11,33 +11,36 @@ function syncVerifiedLocalUser(serverUser) {
   if (typeof window === "undefined") return "";
 
   try {
-    const raw = localStorage.getItem("user");
-    const role = String(
-      localStorage.getItem("role") || ""
-    ).toLowerCase();
+    const rawUser = localStorage.getItem("user");
+    const storedRole = localStorage.getItem("role") || "";
 
-    const parsed = raw ? JSON.parse(raw) : {};
+    let existingUser = {};
 
-    const merged = {
-      ...(parsed && typeof parsed === "object" ? parsed : {}),
+    try {
+      existingUser = rawUser ? JSON.parse(rawUser) : {};
+    } catch {
+      existingUser = {};
+    }
+
+    const mergedUser = {
+      ...(existingUser && typeof existingUser === "object"
+        ? existingUser
+        : {}),
       ...(serverUser && typeof serverUser === "object"
         ? serverUser
         : {}),
       isVerified: true,
     };
 
-    localStorage.setItem("user", JSON.stringify(merged));
+    localStorage.setItem("user", JSON.stringify(mergedUser));
 
-    if (merged.role) {
-      localStorage.setItem(
-        "role",
-        String(merged.role).toLowerCase()
-      );
-    }
-
-    return String(
-      merged.role || role || ""
+    const role = String(
+      mergedUser.role || storedRole || "student"
     ).toLowerCase();
+
+    localStorage.setItem("role", role);
+
+    return role;
   } catch (error) {
     console.error("Local user sync failed:", error);
     return "";
@@ -47,23 +50,23 @@ function syncVerifiedLocalUser(serverUser) {
 export default function VerifyEmailPage() {
   const router = useRouter();
 
-  const attemptedTokenRef = useRef("");
   const [status, setStatus] = useState("loading");
   const [message, setMessage] = useState(
-    "Verifying your email..."
+    "Verifying your email address..."
   );
   const [nextRoute, setNextRoute] = useState("/dashboard");
 
   useEffect(() => {
     if (!router.isReady) return;
 
-    // Extract token from URL
     const queryToken = router.query.token;
 
     const token =
       typeof queryToken === "string"
         ? queryToken.trim()
-        : "";
+        : Array.isArray(queryToken) && queryToken.length === 1
+          ? queryToken[0].trim()
+          : "";
 
     if (!token) {
       setStatus("error");
@@ -73,22 +76,24 @@ export default function VerifyEmailPage() {
       return;
     }
 
-    // Prevent duplicate verification requests
-    if (attemptedTokenRef.current === token) return;
-
-    attemptedTokenRef.current = token;
-
     let cancelled = false;
 
     const verifyEmail = async () => {
+      setStatus("loading");
+      setMessage("Verifying your email address...");
+
       try {
-        setStatus("loading");
-        setMessage("Verifying your email...");
+        if (!API_BASE || API_BASE.includes("localhost")) {
+          console.warn(
+            "Check NEXT_PUBLIC_API_URL. Current API:",
+            API_BASE
+          );
+        }
 
         console.log("Email verification started");
-        console.log("Token exists:", Boolean(token));
+        console.log("Token received:", Boolean(token));
         console.log("Token length:", token.length);
-        console.log("API URL:", API_BASE);
+        console.log("API endpoint:", `${API_BASE}/verify-email`);
 
         const response = await fetch(
           `${API_BASE}/verify-email`,
@@ -96,61 +101,52 @@ export default function VerifyEmailPage() {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
+              Accept: "application/json",
             },
             credentials: "include",
             cache: "no-store",
-            body: JSON.stringify({ token }),
+            body: JSON.stringify({
+              token,
+            }),
           }
         );
 
         const data = await response.json().catch(() => ({}));
 
+        console.log("Verification HTTP status:", response.status);
+        console.log("Verification message:", data.message);
+
         if (cancelled) return;
-
-        console.log(
-          "Verification response status:",
-          response.status
-        );
-
-        console.log(
-          "Verification response message:",
-          data.message
-        );
 
         if (!response.ok) {
           setStatus("error");
-
           setMessage(
             data.message ||
-              "Invalid or expired verification link. Please request a new link."
+              "Invalid or expired verification link. Please request a new verification email."
           );
-
           return;
         }
 
-        // Sync verified user information
         const role = syncVerifiedLocalUser(data.user);
 
-        // Redirect based on user role
         const destination =
           role === "recruiter"
             ? "/recruiter/dashboard"
             : "/dashboard";
 
         setNextRoute(destination);
-
         setStatus("success");
 
         setMessage(
-          data.message || "Your email has been verified successfully!"
+          data.message ||
+            "Your email has been verified successfully!"
         );
       } catch (error) {
+        console.error("Email verification failed:", error);
+
         if (cancelled) return;
 
-        console.error("Email verification error:", error);
-
         setStatus("error");
-
         setMessage(
           "Unable to connect to the verification server. Please check your internet connection and try again."
         );
@@ -196,27 +192,54 @@ export default function VerifyEmailPage() {
           boxSizing: "border-box",
         }}
       >
-        <h1 style={{ fontSize: "26px", marginBottom: "16px" }}>
+        <h1
+          style={{
+            fontSize: "26px",
+            marginBottom: "16px",
+            color: "#111827",
+          }}
+        >
           Email Verification
         </h1>
 
         {status === "loading" && (
-          <div style={{ marginBottom: "20px" }}>
+          <div>
+            <div
+              style={{
+                width: "36px",
+                height: "36px",
+                border: "4px solid #e5e7eb",
+                borderTopColor: "#2563eb",
+                borderRadius: "50%",
+                margin: "20px auto",
+                animation: "spin 1s linear infinite",
+              }}
+            />
+
             <p style={{ color: "#374151" }}>
-              Verifying your email address...
+              {message}
             </p>
           </div>
         )}
 
         {status === "success" && (
-          <div style={{ marginBottom: "20px" }}>
-            <div style={{ fontSize: "48px" }}>✓</div>
+          <div>
+            <div
+              style={{
+                fontSize: "52px",
+                color: "#15803d",
+                marginBottom: "12px",
+              }}
+            >
+              ✓
+            </div>
 
             <p
               style={{
                 color: "#15803d",
                 fontSize: "16px",
                 fontWeight: "600",
+                lineHeight: "1.6",
               }}
             >
               {message}
@@ -235,7 +258,7 @@ export default function VerifyEmailPage() {
                 fontSize: "16px",
                 fontWeight: "600",
                 cursor: "pointer",
-                marginTop: "12px",
+                marginTop: "16px",
               }}
             >
               Go to Dashboard
@@ -244,8 +267,16 @@ export default function VerifyEmailPage() {
         )}
 
         {status === "error" && (
-          <div style={{ marginBottom: "20px" }}>
-            <div style={{ fontSize: "48px" }}>!</div>
+          <div>
+            <div
+              style={{
+                fontSize: "48px",
+                color: "#dc2626",
+                marginBottom: "12px",
+              }}
+            >
+              !
+            </div>
 
             <p
               role="alert"
@@ -279,6 +310,14 @@ export default function VerifyEmailPage() {
           </div>
         )}
       </div>
+
+      <style jsx>{`
+        @keyframes spin {
+          to {
+            transform: rotate(360deg);
+          }
+        }
+      `}</style>
     </main>
   );
 }

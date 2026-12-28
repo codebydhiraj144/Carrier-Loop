@@ -185,6 +185,8 @@
   display: flex;
   flex-direction: column;
   box-shadow: 0 10px 25px rgba(0, 0, 0, 0.2);
+  box-sizing: border-box;
+  overflow-x: hidden;
 }
 
 .commentsHeader {
@@ -211,19 +213,25 @@
 /* Input + Post button for new comments */
 .commentInputRow {
   display: flex;
+  align-items: center;
   gap: 0.6rem;
   margin-top: 1rem;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .commentInputField {
-  flex: 1;
+  flex: 1 1 0;
+  min-width: 0;
+  width: 100%;
   padding: 0.6rem 1rem;
   border-radius: 20px;
   border: 1px solid #ccc;
   outline: none;
   font-size: 0.9rem;
+  box-sizing: border-box;
 }
-
 .commentSubmitBtn {
   background: #0a66c2;
   color: white;
@@ -233,6 +241,32 @@
   cursor: pointer;
   font-weight: 600;
   font-size: 0.85rem;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+
+@media screen and (max-width: 768px) {
+  .allCommentsContainer {
+    width: 94%;
+    max-height: 85vh;
+    padding: 1rem;
+    box-sizing: border-box;
+    overflow-x: hidden;
+  }
+
+  .commentInputRow {
+    gap: 0.45rem;
+  }
+
+  .commentInputField {
+    font-size: 16px; /* Prevents mobile zoom on focus */
+    padding: 0.55rem 0.85rem;
+  }
+
+  .commentSubmitBtn {
+    padding: 0.55rem 0.9rem;
+  }
 }
 
 /* Scrollable list of comments */
