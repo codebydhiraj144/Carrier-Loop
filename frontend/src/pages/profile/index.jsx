@@ -160,6 +160,7 @@ export default function ProfilePage() {
   const [skills, setSkills] = useState([]);
   const [projects, setProjects] = useState([]);
   const [certifications, setCertifications] = useState([]);
+  const [profileHydrated, setProfileHydrated] = useState(false);
 
   // Instant local previews while uploading images + lightbox state
   const [localAvatarPreview, setLocalAvatarPreview] = useState(null);
@@ -294,7 +295,7 @@ export default function ProfilePage() {
         setOpenMenuPostId(null);
         return;
       }
-      if (isSavingProfile || isSavingEdit || isDeleting) return;
+      if (isSavingProfile || isSavingEdit || isDeleting || isSubmittingComment) return;
       if (editingPost) {
         setEditingPost(null);
         setEditBody('');
@@ -327,6 +328,7 @@ export default function ProfilePage() {
     isSavingProfile,
     isSavingEdit,
     isDeleting,
+    isSubmittingComment,
     editingPost,
     deleteTargetPost,
     isEditIntroOpen,
@@ -427,11 +429,14 @@ export default function ProfilePage() {
       setPhone(profile.phone || '');
       setLocation(profile.location || '');
       setGithub(profile.github || '');
-      setPastWork(profile.pastWork || []);
-      setEducation(profile.education || []);
-      setSkills(profile.skills || []);
-      setProjects(profile.projects || []);
-      setCertifications(profile.certifications || []);
+      setPastWork(Array.isArray(profile.pastWork) ? profile.pastWork : []);
+      setEducation(Array.isArray(profile.education) ? profile.education : []);
+      setSkills(Array.isArray(profile.skills) ? profile.skills : []);
+      setProjects(Array.isArray(profile.projects) ? profile.projects : []);
+      setCertifications(
+        Array.isArray(profile.certifications) ? profile.certifications : []
+      );
+      setProfileHydrated(true);
     }
   }, [profile?._id, user?._id, user?.role, user?.companyName]);
 
@@ -446,18 +451,26 @@ export default function ProfilePage() {
     };
   }, [localAvatarPreview, localBannerPreview]);
 
+  // Only include array sections once hydrated so partial edits cannot overwrite saved lists
   const saveProfileData = async (overrides = {}) => {
-    await clientServer.post('/update_profile_data', {
+    const payload = {
       bio: aboutBio,
       currentPost: headline,
       phone,
       location,
       github,
-      pastWork,
-      education,
-      skills,
-      projects,
-      certifications,
+    };
+
+    if (profileHydrated) {
+      payload.pastWork = pastWork;
+      payload.education = education;
+      payload.skills = skills;
+      payload.projects = projects;
+      payload.certifications = certifications;
+    }
+
+    await clientServer.post('/update_profile_data', {
+      ...payload,
       ...overrides,
     });
   };
@@ -1096,7 +1109,7 @@ export default function ProfilePage() {
                 gap: '5px',
               }}
             >
-              ✏️ Change Cover
+              Change Cover
             </button>
 
             <input
@@ -1284,7 +1297,7 @@ export default function ProfilePage() {
                     fontWeight: '500',
                   }}
                 >
-                  ✏️ Edit Bio
+                  Edit Bio
                 </button>
               )}
             </div>
@@ -1759,6 +1772,15 @@ export default function ProfilePage() {
                       ? postAuthorId === currentLoggedInId
                       : true;
 
+                  const postSubtitle = String(
+                    post?.userProfile?.currentPost ||
+                      post?.userProfile?.headline ||
+                      post?.userId?.currentPost ||
+                      post?.userId?.headline ||
+                      headline ||
+                      ''
+                  ).trim();
+
                   return (
                     <div key={post._id} className={styles.singleCard}>
                       <div className={styles.singleCard__profileContainer}>
@@ -1938,7 +1960,8 @@ export default function ProfilePage() {
                               fontSize: '0.85rem',
                             }}
                           >
-                            @{user.username || 'username'}
+                            {postSubtitle ||
+                              `@${post?.userId?.username || user.username || 'username'}`}
                           </p>
                           <p style={{ paddingTop: '0.8rem', margin: 0 }}>
                             {displayBody}
@@ -2796,7 +2819,9 @@ export default function ProfilePage() {
           {/* Comments Modal Overlay */}
           {Boolean(postsState.postId) && (
             <div
-              onClick={() => dispatch(resetpostId())}
+              onClick={() => {
+                if (!isSubmittingComment) dispatch(resetpostId());
+              }}
               className={styles.commentsContainer}
             >
               <div
@@ -2808,6 +2833,7 @@ export default function ProfilePage() {
                   <button
                     type="button"
                     aria-label="Close comments"
+                    disabled={isSubmittingComment}
                     onClick={() => dispatch(resetpostId())}
                     className={styles.closeCommentBtn}
                   >

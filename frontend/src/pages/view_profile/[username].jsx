@@ -45,7 +45,8 @@ const buildAssetUrl = (assetPath, fallback = '') => {
     .replace(/^\/?uploads\//i, '')
     .replace(/^\/+/, '');
   if (!cleaned) return fallback;
-  return `${BASE_URL.replace(/\/+$/, '')}/uploads/${encodeURI(cleaned)}`;
+  const base = String(BASE_URL || '').replace(/\/+$/, '');
+  return base ? `${base}/uploads/${encodeURI(cleaned)}` : `/uploads/${encodeURI(cleaned)}`;
 };
 
 const getSafeExternalUrl = (rawLink) => {
@@ -142,6 +143,7 @@ export default function ViewProfile() {
   const [expandedProjects, setExpandedProjects] = useState({});
 
   const [openMenuPostId, setOpenMenuPostId] = useState(null);
+  const [copiedPostId, setCopiedPostId] = useState(null);
   const [pendingDeletePostId, setPendingDeletePostId] = useState(null);
   const [isDeletingPost, setIsDeletingPost] = useState(false);
   const [likingPostIds, setLikingPostIds] = useState({});
@@ -340,14 +342,14 @@ export default function ViewProfile() {
   useEffect(() => {
     if (!postsState.postId) return;
     const onKeyDown = (e) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !isSubmittingComment) {
         setCommentError('');
         dispatch(resetpostId());
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [postsState.postId, dispatch]);
+  }, [postsState.postId, isSubmittingComment, dispatch]);
 
   useEffect(() => {
     if (!openMenuPostId && !pendingDeletePostId) return;
@@ -444,6 +446,7 @@ export default function ViewProfile() {
 
   const handleDeletePost = async (postId) => {
     await dispatch(deletePost({ post_id: postId }));
+    await dispatch(getAllposts());
   };
 
   const handleConfirmDeletePost = async () => {
@@ -457,12 +460,25 @@ export default function ViewProfile() {
     }
   };
 
+  const handleCopyLink = async (postId) => {
+    const postUrl = `${window.location.origin}/dashboard?postId=${postId}`;
+    try {
+      await navigator.clipboard?.writeText(postUrl);
+      setCopiedPostId(postId);
+      setTimeout(() => {
+        setCopiedPostId((prev) => (prev === postId ? null : prev));
+      }, 1800);
+    } catch (_) {}
+    setOpenMenuPostId(null);
+  };
+
   const handleToggleLike = async (postId) => {
     const idStr = String(postId || '');
     if (!idStr || likingPostIds[idStr]) return;
     setLikingPostIds((prev) => ({ ...prev, [idStr]: true }));
     try {
       await dispatch(incrementLikes({ post_id: idStr }));
+      await dispatch(getAllposts());
     } finally {
       setLikingPostIds((prev) => {
         const next = { ...prev };
@@ -1301,9 +1317,18 @@ export default function ViewProfile() {
                       const postTimeTitle = post.createdAt
                         ? new Date(post.createdAt).toLocaleString('en-IN')
                         : '';
-                      const displayAuthorName = postAuthor?.name || user?.name || 'Member';
+                      const displayAuthorName =
+                        postAuthor?.name || user?.name || 'Member';
                       const displayAuthorHandle =
                         postAuthor?.username || user?.username || '';
+                      const postSubtitle = String(
+                        post?.userProfile?.currentPost ||
+                          post?.userProfile?.headline ||
+                          postAuthor?.currentPost ||
+                          postAuthor?.headline ||
+                          headlineText ||
+                          ''
+                      ).trim();
                       const postAuthorAvatar = buildAssetUrl(
                         postAuthor?.profilepicture || postAuthor?.profilePicture,
                         avatarSrc
@@ -1409,15 +1434,7 @@ export default function ViewProfile() {
                                       <button
                                         type="button"
                                         role="menuitem"
-                                        onClick={async () => {
-                                          const postUrl = `${window.location.origin}/dashboard?postId=${post._id}`;
-                                          try {
-                                            await navigator.clipboard?.writeText(
-                                              postUrl
-                                            );
-                                          } catch (_) {}
-                                          setOpenMenuPostId(null);
-                                        }}
+                                        onClick={() => handleCopyLink(post._id)}
                                         style={{
                                           width: '100%',
                                           padding: '8px 12px',
@@ -1430,7 +1447,9 @@ export default function ViewProfile() {
                                           cursor: 'pointer',
                                         }}
                                       >
-                                        Copy link
+                                        {copiedPostId === post._id
+                                          ? 'Link copied'
+                                          : 'Copy link'}
                                       </button>
 
                                       {isOwner && (
@@ -1457,7 +1476,7 @@ export default function ViewProfile() {
                                             gap: '8px',
                                           }}
                                         >
-                                          🗑️ Delete post
+                                          Delete post
                                         </button>
                                       )}
                                     </div>
@@ -1465,7 +1484,7 @@ export default function ViewProfile() {
                                 </div>
                               </div>
 
-                              {displayAuthorHandle && (
+                              {(postSubtitle || displayAuthorHandle) && (
                                 <p
                                   style={{
                                     color: '#6b7280',
@@ -1473,7 +1492,7 @@ export default function ViewProfile() {
                                     fontSize: '0.85rem',
                                   }}
                                 >
-                                  @{displayAuthorHandle}
+                                  {postSubtitle || `@${displayAuthorHandle}`}
                                 </p>
                               )}
                               <p style={{ paddingTop: '0.8rem', margin: 0 }}>
@@ -1562,9 +1581,7 @@ export default function ViewProfile() {
                                     return;
                                   } catch (_) {}
                                 }
-                                try {
-                                  await navigator.clipboard?.writeText(postUrl);
-                                } catch (_) {}
+                                await handleCopyLink(post._id);
                               }}
                               className={styles.singleoption__optioncontainer}
                               style={{
@@ -1798,8 +1815,10 @@ export default function ViewProfile() {
           {Boolean(postsState.postId) && (
             <div
               onClick={() => {
-                setCommentError('');
-                dispatch(resetpostId());
+                if (!isSubmittingComment) {
+                  setCommentError('');
+                  dispatch(resetpostId());
+                }
               }}
               className={styles.commentsContainer}
             >
@@ -1812,6 +1831,7 @@ export default function ViewProfile() {
                   <button
                     type="button"
                     aria-label="Close comments"
+                    disabled={isSubmittingComment}
                     onClick={() => {
                       setCommentError('');
                       dispatch(resetpostId());
