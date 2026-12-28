@@ -30,7 +30,7 @@ const normalizeOrigin = (value = "") => value.trim().replace(/\/+$/, "");
 const rawOrigins =
   process.env.CLIENT_ORIGINS ||
   process.env.CLIENT_ORIGIN ||
-  "http://localhost:3000";
+  "http://localhost:3000,https://carrier-loop-tau.vercel.app";
 const allowedOrigins = rawOrigins
   .split(",")
   .map(normalizeOrigin)
@@ -40,8 +40,11 @@ const isAllowedOrigin = (origin) => {
   if (!origin) return true;
   const cleanOrigin = normalizeOrigin(origin);
   if (allowedOrigins.includes(cleanOrigin)) return true;
-  return /^https:\/\/carrier-loop-[a-z0-9-]+-codebydhiraj144s-projects\.vercel\.app$/i.test(
-    cleanOrigin
+  return (
+    cleanOrigin === "https://carrier-loop-tau.vercel.app" ||
+    /^https:\/\/carrier-loop-[a-z0-9-]+-codebydhiraj144s-projects\.vercel\.app$/i.test(
+      cleanOrigin
+    )
   );
 };
 
