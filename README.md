@@ -4,6 +4,38 @@ CareerLoop is a full-stack professional networking and career development platfo
 
 Users can create professional profiles, share posts, connect with other professionals, communicate through real-time messaging, explore job opportunities, and apply for jobs. Recruiters can publish job openings and manage applications.
 
+
+## Screenshots
+
+### 1. Public Landing Page!
+<img width="1895" height="897" alt="Screenshot 2026-12-29 205031" src="https://github.com/user-attachments/assets/76cf37d6-0769-4f77-a86b-cad599d6abe7" />
+
+
+### 2. Login & Signup
+<img width="1917" height="908" alt="Screenshot 2026-12-29 205146" src="https://github.com/user-attachments/assets/e6943947-945f-41ab-9c40-9eb177735be0" />
+
+### 3. Home Feed
+<img width="1892" height="917" alt="Screenshot 2026-12-29 205225" src="https://github.com/user-attachments/assets/fdf683fa-26e4-4157-b376-ad27941f73d1" />
+
+### 4. User profile
+<img width="1896" height="902" alt="Screenshot 2026-12-29 205651" src="https://github.com/user-attachments/assets/0743be86-36a9-4dd8-9a55-1c1beb928b3a" />
+
+### 5. Recruiter Dashboard
+<img width="1901" height="911" alt="Screenshot 2026-12-29 210123" src="https://github.com/user-attachments/assets/4bffc3c1-5e0d-4ce0-8601-fa9a6444cddf" />
+
+### 6. Recruiter Profile
+<img width="1917" height="916" alt="Screenshot 2026-12-29 213039" src="https://github.com/user-attachments/assets/b54e3c6a-47f5-4c20-96ca-8656268496b7" />
+
+### 7. jobs page
+<img width="1852" height="907" alt="Screenshot 2026-12-29 213528" src="https://github.com/user-attachments/assets/7ea9c872-7550-43e1-b2bc-2daa087decfb" />
+
+### 8. messaging
+<img width="1912" height="915" alt="Screenshot 2026-12-29 213707" src="https://github.com/user-attachments/assets/07263c83-f39f-4f7b-9980-4d1679a0ee4f" />
+
+### 9. Notification
+<img width="1902" height="892" alt="Screenshot 2026-12-29 213922" src="https://github.com/user-attachments/assets/8cb508a2-5530-4dad-82ce-dbd94195f921" />
+
+
 Features
 
 Authentication & Account Management
