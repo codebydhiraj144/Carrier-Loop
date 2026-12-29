@@ -4,6 +4,10 @@ CareerLoop is a full-stack professional networking and career development platfo
 
 Users can create professional profiles, share posts, connect with other professionals, communicate through real-time messaging, explore job opportunities, and apply for jobs. Recruiters can publish job openings and manage applications.
 
+🔗 Live Demo
+https://carrier-loop-tau.vercel.app/
+📂 GitHub Repository
+https://github.com/codebydhiraj144/Carrier-Loop/
 
 ## Screenshots
 
