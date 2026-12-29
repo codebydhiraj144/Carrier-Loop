@@ -10,8 +10,17 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const UPLOADS_ROOT = path.resolve(__dirname, "../uploads");
 const MAX_INFLATED_STREAM_BYTES = 2 * 1024 * 1024;
+const MAX_REMOTE_RESUME_BYTES = 10 * 1024 * 1024;
 
-// Clamp resume paths inside uploads/ to prevent path traversal
+function isRemoteHttpUrl(value) {
+  try {
+    const parsed = new URL(String(value || "").trim());
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch (_) {
+    return false;
+  }
+}
+
 function resolveResumeFilePath(resumeUrl) {
   if (!resumeUrl) return null;
   const cleanRel = String(resumeUrl).replace(/^\/+/, "");
@@ -24,7 +33,34 @@ function resolveResumeFilePath(resumeUrl) {
   return fs.existsSync(candidate) ? candidate : null;
 }
 
-// Parse PDF URI annotations and inflated streams to catch links omitted from text extraction
+async function fetchRemoteResumeBuffer(resumeUrl) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
+  try {
+    const response = await fetch(resumeUrl, { signal: controller.signal });
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+    const arrayBuffer = await response.arrayBuffer();
+    if (arrayBuffer.byteLength > MAX_REMOTE_RESUME_BYTES) {
+      throw new Error("Remote resume exceeds size limit");
+    }
+    return Buffer.from(arrayBuffer);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function inferExtension(resumeUrl, localPath) {
+  if (localPath) return path.extname(localPath).toLowerCase();
+  try {
+    const pathname = new URL(resumeUrl).pathname;
+    const ext = path.extname(pathname).toLowerCase();
+    if (ext) return ext;
+  } catch (_) {}
+  return ".pdf";
+}
+
 function extractCompressedAndRawUris(buffer) {
   if (!Buffer.isBuffer(buffer)) return [];
   const uris = new Set();
@@ -61,7 +97,6 @@ function extractCompressedAndRawUris(buffer) {
   const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
   let match;
   let streamCount = 0;
-  // Cap both stream count and inflated byte size to guard against decompression bombs
   while ((match = streamRegex.exec(raw)) !== null && streamCount < 150) {
     streamCount += 1;
     try {
@@ -69,9 +104,7 @@ function extractCompressedAndRawUris(buffer) {
         maxOutputLength: MAX_INFLATED_STREAM_BYTES,
       });
       addMatches(inflated.toString("latin1"));
-    } catch (_) {
-      // Non-zlib stream or exceeded output cap
-    }
+    } catch (_) {}
   }
 
   return Array.from(uris);
@@ -104,7 +137,6 @@ function escapeRegex(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-// Match skill aliases with boundary checks so short tokens (e.g. "js", "ts") don't over-match
 function hasSkillMatch(corpus, skill) {
   const normalized = String(skill).trim().toLowerCase();
   if (!normalized) return false;
@@ -141,7 +173,6 @@ function hasSkillMatch(corpus, skill) {
   });
 }
 
-// Hash resume + job requirements so cached analyses invalidate on edits
 function computeResumeHash(buffer, job) {
   const hash = crypto.createHash("sha256");
   hash.update(buffer);
@@ -182,7 +213,6 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-// Grounded LLM pass; returns null on missing key/empty text/errors so deterministic scoring still succeeds
 async function analyzeWithGemini({ resumeText, links, job, deterministic }) {
   const apiKey = (process.env.GEMINI_API_KEY || "").trim();
   if (!apiKey) {
@@ -258,7 +288,6 @@ async function analyzeWithGemini({ resumeText, links, job, deterministic }) {
             errBody.slice(0, 500)
           );
 
-          // Retry transient rate-limit / overload responses with jittered backoff
           if (
             (response.status === 429 || response.status === 503) &&
             attempt < maxAttemptsPerModel
@@ -332,38 +361,64 @@ async function analyzeWithGemini({ resumeText, links, job, deterministic }) {
   return null;
 }
 
-// Hybrid scorer: deterministic skill/link checks plus optional Gemini fit review
 export async function analyzeResumeAgainstJob(resumeUrl, job, options = {}) {
   const requiredSkills = Array.isArray(job?.requiredSkills)
     ? job.requiredSkills
     : [];
-  const filePath = resolveResumeFilePath(resumeUrl);
 
-  if (!filePath) {
-    return {
-      mode: "deterministic",
-      resumeHash: "",
-      matchScore: 0,
-      matchedSkills: [],
-      missingSkills: requiredSkills,
-      sections: [],
-      hasGithub: false,
-      hasLinkedin: false,
-      extractedLinksCount: 0,
-      summary: "",
-      strengths: [],
-      gaps: [],
-      interviewFocus: [],
-      note: "Resume file not found on server.",
-      analyzedAt: new Date(),
-    };
+  let buffer = null;
+  let ext = ".pdf";
+
+  if (isRemoteHttpUrl(resumeUrl)) {
+    try {
+      buffer = await fetchRemoteResumeBuffer(resumeUrl);
+      ext = inferExtension(resumeUrl, null);
+    } catch (err) {
+      return {
+        mode: "deterministic",
+        resumeHash: "",
+        matchScore: 0,
+        matchedSkills: [],
+        missingSkills: requiredSkills,
+        sections: [],
+        hasGithub: false,
+        hasLinkedin: false,
+        extractedLinksCount: 0,
+        summary: "",
+        strengths: [],
+        gaps: [],
+        interviewFocus: [],
+        note: `Could not fetch remote resume (${err?.message || "network error"}).`,
+        analyzedAt: new Date(),
+      };
+    }
+  } else {
+    const filePath = resolveResumeFilePath(resumeUrl);
+    if (!filePath) {
+      return {
+        mode: "deterministic",
+        resumeHash: "",
+        matchScore: 0,
+        matchedSkills: [],
+        missingSkills: requiredSkills,
+        sections: [],
+        hasGithub: false,
+        hasLinkedin: false,
+        extractedLinksCount: 0,
+        summary: "",
+        strengths: [],
+        gaps: [],
+        interviewFocus: [],
+        note: "Resume file not found on server.",
+        analyzedAt: new Date(),
+      };
+    }
+    buffer = await fs.promises.readFile(filePath);
+    ext = inferExtension(resumeUrl, filePath);
   }
 
-  const ext = path.extname(filePath).toLowerCase();
-  const buffer = await fs.promises.readFile(filePath);
   const resumeHash = computeResumeHash(buffer, job);
 
-  // Reuse cached analysis when neither the resume nor job requirements changed
   const prev = options?.previousAnalysis;
   if (
     !options?.force &&
@@ -452,7 +507,6 @@ export async function analyzeResumeAgainstJob(resumeUrl, job, options = {}) {
     notes.push("No LinkedIn link");
   }
 
-  // Blend deterministic skill match (40%) with LLM fit assessment (60%) when available
   const finalScore =
     ai?.aiFitScore !== null && ai?.aiFitScore !== undefined
       ? Math.round(deterministicScore * 0.4 + ai.aiFitScore * 0.6)

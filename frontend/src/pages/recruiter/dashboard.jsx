@@ -45,7 +45,6 @@ export default function RecruiterDashboard() {
   const router = useRouter();
   const dispatch = useDispatch();
 
-  const initializedRef = useRef(false);
   const redirectingRef = useRef(false);
   const fetchSeqRef = useRef(0);
 
@@ -62,6 +61,7 @@ export default function RecruiterDashboard() {
   const [deletingJobId, setDeletingJobId] = useState(null);
 
   const [loadingJobs, setLoadingJobs] = useState(false);
+  const [jobsError, setJobsError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState({ type: "", text: "" });
 
@@ -90,6 +90,7 @@ export default function RecruiterDashboard() {
       if (!authToken) return;
       const seq = ++fetchSeqRef.current;
       setLoadingJobs(true);
+      setJobsError("");
       try {
         const config = getAuthConfig(authToken);
         const [jobsRes, appsRes] = await Promise.all([
@@ -107,6 +108,9 @@ export default function RecruiterDashboard() {
           return;
         }
         console.error("Failed to fetch recruiter data:", err);
+        setJobsError(
+          err?.response?.data?.message || "Could not load jobs or applicants."
+        );
       } finally {
         if (seq === fetchSeqRef.current) {
           setLoadingJobs(false);
@@ -117,8 +121,7 @@ export default function RecruiterDashboard() {
   );
 
   useEffect(() => {
-    if (!router.isReady || initializedRef.current) return;
-    initializedRef.current = true;
+    if (!router.isReady) return;
 
     const savedToken = localStorage.getItem("token");
     const role = localStorage.getItem("role");
@@ -530,6 +533,10 @@ export default function RecruiterDashboard() {
           <h2 className={styles.cardTitle}>Posted Jobs</h2>
           {loadingJobs ? (
             <p className={styles.cardText}>Loading...</p>
+          ) : jobsError ? (
+            <p className={styles.cardText} style={{ color: "#b91c1c" }}>
+              {jobsError}
+            </p>
           ) : jobs.length === 0 ? (
             <p className={styles.cardText}>No jobs posted yet.</p>
           ) : (
@@ -722,7 +729,8 @@ export default function RecruiterDashboard() {
                                   const applicant = app.applicantId || {};
                                   const isUnread = !app.isRead;
                                   const appStatus = app.status || "Applied";
-                                  const statusStyle = getStatusBadgeStyle(appStatus);
+                                  const statusStyle =
+                                    getStatusBadgeStyle(appStatus);
                                   const isBusy =
                                     updatingAppId === app._id ||
                                     updatingStatusAppId === app._id;
@@ -903,7 +911,8 @@ export default function RecruiterDashboard() {
                                           <button
                                             type="button"
                                             disabled={
-                                              isBusy || appStatus === "Shortlisted"
+                                              isBusy ||
+                                              appStatus === "Shortlisted"
                                             }
                                             onClick={() =>
                                               handleStatusChange(
@@ -925,7 +934,8 @@ export default function RecruiterDashboard() {
                                               fontWeight: 600,
                                               whiteSpace: "nowrap",
                                               cursor:
-                                                isBusy || appStatus === "Shortlisted"
+                                                isBusy ||
+                                                appStatus === "Shortlisted"
                                                   ? "default"
                                                   : "pointer",
                                             }}
@@ -960,7 +970,8 @@ export default function RecruiterDashboard() {
                                               fontWeight: 600,
                                               whiteSpace: "nowrap",
                                               cursor:
-                                                isBusy || appStatus === "Rejected"
+                                                isBusy ||
+                                                appStatus === "Rejected"
                                                   ? "default"
                                                   : "pointer",
                                             }}

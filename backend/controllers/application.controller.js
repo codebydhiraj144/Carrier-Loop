@@ -2,6 +2,8 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import mongoose from "mongoose";
+import streamifier from "streamifier";
+import cloudinary from "../config/cloudinary.js";
 import Application from "../models/application.model.js";
 import Job from "../models/job.model.js";
 import { createNotification } from "../utils/createNotification.js";
@@ -16,15 +18,13 @@ const isValidId = (id) => mongoose.Types.ObjectId.isValid(id);
 const isRecruiterRole = (user) =>
   String(user?.role || "").toLowerCase() === "recruiter";
 
-// Remove uploaded file if validation/DB write fails to avoid orphan files on disk
 const safeUnlink = async (filePath) => {
-  if (!filePath) return;
+  if (!filePath || /^https?:\/\//i.test(filePath)) return;
   try {
     await fs.promises.unlink(filePath);
   } catch (_) {}
 };
 
-// Best-effort notifications so transient alert failures do not fail core writes
 const notifySafely = async (payload) => {
   try {
     await createNotification(payload);
@@ -59,6 +59,28 @@ const sanitizeResumeUrl = (input, username) => {
   return username ? `/resume-preview/${encodeURIComponent(username)}` : "";
 };
 
+const uploadResumeToCloudinary = (buffer, originalName) => {
+  return new Promise((resolve, reject) => {
+    const cleanName = String(originalName || "resume")
+      .replace(/\.[^/.]+$/, "")
+      .replace(/[^a-zA-Z0-9-_]/g, "_");
+
+    const stream = cloudinary.uploader.upload_stream(
+      {
+        folder: "careerloop/resumes",
+        resource_type: "raw",
+        public_id: `${Date.now()}-${cleanName}.pdf`,
+      },
+      (error, result) => {
+        if (error) return reject(error);
+        resolve(result);
+      }
+    );
+
+    streamifier.createReadStream(buffer).pipe(stream);
+  });
+};
+
 export const applyToJob = async (req, res) => {
   const uploadedDiskPath = req.file?.path || "";
 
@@ -70,7 +92,6 @@ export const applyToJob = async (req, res) => {
       });
     }
 
-    // Soft gate: allow browsing & login, require verified email to apply
     if (!req.user?.isVerified) {
       await safeUnlink(uploadedDiskPath);
       return res.status(403).json({
@@ -127,9 +148,27 @@ export const applyToJob = async (req, res) => {
     let uploadedResumeName = "";
 
     if (req.file) {
-      uploadedResumeUrl = `/uploads/resumes/${req.file.filename}`;
+      if (req.file.buffer) {
+        const uploaded = await uploadResumeToCloudinary(
+          req.file.buffer,
+          req.file.originalname
+        );
+        uploadedResumeUrl = uploaded.secure_url;
+      } else if (/^https?:\/\//i.test(req.file.path || "")) {
+        uploadedResumeUrl = req.file.path;
+      } else if (req.file.path) {
+        const uploaded = await cloudinary.uploader.upload(req.file.path, {
+          folder: "careerloop/resumes",
+          resource_type: "raw",
+        });
+        uploadedResumeUrl = uploaded.secure_url;
+        await safeUnlink(req.file.path);
+      } else {
+        uploadedResumeUrl = `/uploads/resumes/${req.file.filename}`;
+      }
+
       uploadedResumeName = path.basename(
-        req.file.originalname || req.file.filename
+        req.file.originalname || req.file.filename || "resume.pdf"
       );
     } else if (req.body?.useProfileResume === "true" || req.body?.resumeUrl) {
       uploadedResumeUrl = sanitizeResumeUrl(
@@ -166,7 +205,6 @@ export const applyToJob = async (req, res) => {
   } catch (error) {
     await safeUnlink(uploadedDiskPath);
     console.error("applyToJob error:", error);
-    // Backed by unique compound index { jobId, applicantId } to handle concurrent requests
     if (error.code === 11000) {
       return res
         .status(409)
@@ -210,7 +248,6 @@ export const getMyApplications = async (req, res) => {
   }
 };
 
-// Recruiter can only view applicants for jobs they own
 export const getJobApplicants = async (req, res) => {
   try {
     if (!isRecruiterRole(req.user)) {
@@ -341,7 +378,6 @@ export const getRecruiterApplications = async (req, res) => {
       if (row._id) countsByJob[row._id.toString()] = row.count;
     }
 
-    // Current-page grouped items for UI convenience alongside full countsByJob
     const groupedByJob = {};
     for (const app of applications) {
       if (!app.jobId) continue;
@@ -432,7 +468,6 @@ export const updateApplicationStatus = async (req, res) => {
   }
 };
 
-// Runs resume-vs-job matching and caches results on the application (pass force=true to recompute)
 export const analyzeApplicationResume = async (req, res) => {
   try {
     if (!isRecruiterRole(req.user)) {
@@ -496,7 +531,6 @@ export const analyzeApplicationResume = async (req, res) => {
   }
 };
 
-// Authorized resume download: applicant, owning recruiter, or admin only
 export const downloadApplicationResume = async (req, res) => {
   try {
     const { applicationId } = req.params;
@@ -528,11 +562,14 @@ export const downloadApplicationResume = async (req, res) => {
       return res.status(404).json({ message: "No resume attached" });
     }
 
+    if (/^https?:\/\//i.test(application.resumeUrl)) {
+      return res.redirect(application.resumeUrl);
+    }
+
     if (application.resumeUrl.startsWith("/uploads/resumes/")) {
       const safeName = path.basename(application.resumeUrl);
       const resolvedPath = path.resolve(RESUMES_ROOT, safeName);
 
-      // Guard against path traversal outside RESUMES_ROOT
       if (!resolvedPath.startsWith(RESUMES_ROOT + path.sep)) {
         return res.status(400).json({ message: "Invalid resume path" });
       }
